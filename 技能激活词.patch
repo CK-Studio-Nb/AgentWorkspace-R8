@@ -1,0 +1,1127 @@
+diff -ruN a/app/src/main/java/com/agentpad/workspace/ChatActivity.kt b/app/src/main/java/com/agentpad/workspace/ChatActivity.kt
+--- a/app/src/main/java/com/agentpad/workspace/ChatActivity.kt	2026-11-30 15:28:00.830991739 +0000
++++ b/app/src/main/java/com/agentpad/workspace/ChatActivity.kt	2026-11-30 15:28:03.630991738 +0000
+@@ -2938,20 +2938,27 @@
+         // 用户自定义提示词：叠加在最后，不替换任何内置章节。
+         val userCue = com.agentpad.workspace.ai.PromptStore.combined(this@ChatActivity, session.id)
+         val sysWithUser = if (userCue.isBlank()) sys else sys + "\n\n" + userCue
++        // 自定义 skill 激活词：用户在对话里单独发口令 → 该技能进入本会话激活态，
++        // 之后每一轮都把 SKILL.md 正文塞进系统提示；发「退出<口令>」或「关闭技能」关掉。
++        // 模型不必再自己去调 use_skill，也不会因为忘调而失效。
++        val activationCue = runCatching {
++            val lastUser = fullHistory.lastOrNull { it.role == "user" }?.content.orEmpty()
++            com.agentpad.workspace.data.SkillStore.activationPrompt(this@ChatActivity, session.id, lastUser)
++        }.getOrDefault("").let { if (it.isBlank()) "" else "\n\n$it" }
+         // Project mode (APK session): append the project-specific discipline —
+         // this session is dedicated to APK/toolchain build work.
+         if (session.mode == "apk") {
+-            put(JSONObject().put("role", "system").put("content", sysWithUser + "\n" + ToolProtocol.projectModePrompt()))
++            put(JSONObject().put("role", "system").put("content", sysWithUser + activationCue + "\n" + ToolProtocol.projectModePrompt()))
+         } else if (session.mode == "web") {
+-            put(JSONObject().put("role", "system").put("content", sysWithUser + "\n" + ToolProtocol.webModePrompt()))
++            put(JSONObject().put("role", "system").put("content", sysWithUser + activationCue + "\n" + ToolProtocol.webModePrompt()))
+         } else if (session.mode == "video") {
+-            put(JSONObject().put("role", "system").put("content", sysWithUser + "\n" + ToolProtocol.videoModePrompt()))
++            put(JSONObject().put("role", "system").put("content", sysWithUser + activationCue + "\n" + ToolProtocol.videoModePrompt()))
+         } else if (session.mode == "kt") {
+-            put(JSONObject().put("role", "system").put("content", sysWithUser + "\n" + ToolProtocol.ktModePrompt()))
++            put(JSONObject().put("role", "system").put("content", sysWithUser + activationCue + "\n" + ToolProtocol.ktModePrompt()))
+         } else if (session.mode == "reverse") {
+-            put(JSONObject().put("role", "system").put("content", sysWithUser + "\n" + ToolProtocol.reverseModePrompt()))
++            put(JSONObject().put("role", "system").put("content", sysWithUser + activationCue + "\n" + ToolProtocol.reverseModePrompt()))
+         } else {
+-            put(JSONObject().put("role", "system").put("content", sysWithUser))
++            put(JSONObject().put("role", "system").put("content", sysWithUser + activationCue))
+         }
+         // Request-time summary sits after system instructions and before the
+         // retained raw tail. Clearing the config restores the full raw history.
+diff -ruN a/app/src/main/java/com/agentpad/workspace/SkillsActivity.kt b/app/src/main/java/com/agentpad/workspace/SkillsActivity.kt
+--- a/app/src/main/java/com/agentpad/workspace/SkillsActivity.kt	2026-11-30 15:28:00.790991739 +0000
++++ b/app/src/main/java/com/agentpad/workspace/SkillsActivity.kt	2026-11-30 15:28:03.510991738 +0000
+@@ -101,6 +101,7 @@
+         var invalidTarget by remember { mutableStateOf<InvalidSkillDir?>(null) }
+         var showAdd by remember { mutableStateOf(false) }
+         var showGithub by remember { mutableStateOf(false) }
++        var activationTarget by remember { mutableStateOf<SkillMetadata?>(null) }
+ 
+         val filtered = if (query.isBlank()) skills else skills.filter {
+             it.name.contains(query, true) || it.description.contains(query, true)
+@@ -165,6 +166,7 @@
+                             SkillStore.setEnabled(this@SkillsActivity, s.name, v)
+                             tick++
+                         },
++                        onEditActivation = { activationTarget = s },
+                     )
+                 }
+                 if (invalid.isNotEmpty()) {
+@@ -179,6 +181,20 @@
+ 
+         detail?.let { s -> SkillDetailDialog(s) { detail = null } }
+ 
++        activationTarget?.let { s ->
++            ActivationDialog(
++                skillName = s.name,
++                current = s.activationKeywords,
++                onDismiss = { activationTarget = null },
++                onSave = { text ->
++                    SkillStore.setActivation(this@SkillsActivity, s.name, text)
++                    activationTarget = null
++                    toast(if (text.isBlank()) "已关闭「${s.name}」的激活词" else "激活词已保存")
++                    tick++
++                },
++            )
++        }
++
+         if (showAdd) {
+             AddSkillDialog(
+                 onDismiss = { showAdd = false },
+@@ -269,6 +285,7 @@
+     onOpen: () -> Unit,
+     onDelete: () -> Unit,
+     onToggle: (Boolean) -> Unit,
++    onEditActivation: () -> Unit,
+ ) {
+     var on by remember(s.name, enabled) { mutableStateOf(enabled) }
+     AgentCard(padding = 14.dp, onClick = onOpen) {
+@@ -293,6 +310,30 @@
+                 Text(s.description, fontSize = 12.sp, color = AColors.InkSoft,
+                     maxLines = 2, overflow = TextOverflow.Ellipsis,
+                     modifier = Modifier.padding(top = 3.dp))
++                Row(
++                    verticalAlignment = Alignment.CenterVertically,
++                    modifier = Modifier.padding(top = 5.dp).clickable { onEditActivation() },
++                ) {
++                    if (s.activationKeywords.isEmpty()) {
++                        Text("设置激活词", fontSize = 11.sp, color = AColors.Accent,
++                            fontWeight = FontWeight.Medium)
++                    } else {
++                        Text("激活词", fontSize = 11.sp, color = AColors.Muted)
++                        s.activationKeywords.take(3).forEach { w ->
++                            Box(
++                                Modifier.padding(start = 5.dp).clip(RoundedCornerShape(6.dp))
++                                    .background(AColors.Accent.copy(alpha = .12f))
++                                    .padding(horizontal = 6.dp, vertical = 2.dp),
++                            ) {
++                                Text(w, fontSize = 11.sp, color = AColors.Accent)
++                            }
++                        }
++                        if (s.activationKeywords.size > 3) {
++                            Text("+${s.activationKeywords.size - 3}", fontSize = 11.sp,
++                                color = AColors.Muted, modifier = Modifier.padding(start = 4.dp))
++                        }
++                    }
++                }
+             }
+             if (!s.builtin) {
+                 Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除",
+@@ -308,6 +349,71 @@
+     }
+ }
+ 
++/**
++ * 激活词编辑弹窗。
++ *
++ * 语义：用户在某个会话里发一句**只包含激活词**的消息 → 该技能在这个会话里进入激活态，
++ * 之后每一轮请求都会把这份 SKILL.md 的正文注入系统提示，模型不需要自己判断要不要 use_skill。
++ * 多个词用逗号分隔；清空等于关掉这个技能的自动唤醒，仍然可以手动 use_skill。
++ */
++@Composable
++private fun ActivationDialog(
++    skillName: String,
++    current: List<String>,
++    onDismiss: () -> Unit,
++    onSave: (String) -> Unit,
++) {
++    var text by remember(skillName) { mutableStateOf(current.joinToString(",")) }
++    val preview = remember(text) {
++        text.split(',', '，', ';', '；', '|').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
++    }
++
++    AlertDialog(
++        onDismissRequest = onDismiss,
++        title = { Text("激活词 · $skillName", fontWeight = FontWeight.Bold, fontSize = 15.sp) },
++        text = {
++            Column {
++                Text(
++                    "对话里单独发这个词，这个会话就进入该技能模式，之后每一轮都自动带上下文。",
++                    fontSize = 12.sp, color = AColors.Muted,
++                )
++                Spacer(Modifier.height(4.dp))
++                Text(
++                    "想退出就发「退出$skillName」或「关闭技能」。",
++                    fontSize = 12.sp, color = AColors.Muted,
++                )
++                Spacer(Modifier.height(10.dp))
++                OutlinedTextField(
++                    value = text,
++                    onValueChange = { text = it },
++                    placeholder = { Text("例如：书房", fontSize = 13.sp) },
++                    singleLine = true,
++                    modifier = Modifier.fillMaxWidth(),
++                )
++                Spacer(Modifier.height(8.dp))
++                when {
++                    preview.isEmpty() -> Text(
++                        "留空就是不设激活词，只能靠 AI 自己判断要不要调用这个技能。",
++                        fontSize = 11.sp, color = AColors.Muted,
++                    )
++                    else -> Text(
++                        "会生效：${preview.joinToString(" / ")}",
++                        fontSize = 11.sp, color = AColors.Accent,
++                    )
++                }
++                if (current.isNotEmpty() && preview != current) {
++                    Spacer(Modifier.height(4.dp))
++                    Text("原来：${current.joinToString(" / ")}", fontSize = 11.sp, color = AColors.Muted)
++                }
++            }
++        },
++        confirmButton = {
++            TextButton({ onSave(text) }) { Text("保存") }
++        },
++        dismissButton = { TextButton(onDismiss) { Text("取消") } },
++    )
++}
++
+ @Composable
+ private fun InvalidCard(d: InvalidSkillDir, onClean: () -> Unit) {
+     AgentCard(padding = 14.dp) {
+@@ -345,6 +451,12 @@
+                     Text("兼容：${s.compatibility}", fontSize = 11.sp, color = AColors.Muted,
+                         modifier = Modifier.padding(top = 2.dp))
+                 }
++                Text(
++                    if (s.activationKeywords.isEmpty()) "激活词：未设置"
++                    else "激活词：${s.activationKeywords.joinToString(" / ")}",
++                    fontSize = 11.sp, color = AColors.Muted,
++                    modifier = Modifier.padding(top = 2.dp),
++                )
+                 Spacer(Modifier.height(10.dp))
+                 if (files.isNotEmpty()) {
+                     Text("目录内容（${files.size}）", fontSize = 11.sp,
+@@ -383,7 +495,7 @@
+                 label = { Text("SKILL.md 全文") },
+                 placeholder = {
+                     Text(
+-                        "---\nname: my-skill\ndescription: \"一句话说明这个技能做什么\"\n---\n\n" +
++                        "---\nname: my-skill\ndescription: \"一句话说明这个技能做什么\"\nactivation: 我的口令\n---\n\n" +
+                             "## 适用场景\n…\n## 执行步骤\n…\n## 约束边界\n…\n## 期望输出\n…",
+                         fontSize = 11.sp, fontFamily = FontFamily.Monospace,
+                     )
+diff -ruN a/app/src/main/java/com/agentpad/workspace/ai/ToolProtocol.kt b/app/src/main/java/com/agentpad/workspace/ai/ToolProtocol.kt
+--- a/app/src/main/java/com/agentpad/workspace/ai/ToolProtocol.kt	2026-11-30 15:28:01.310991739 +0000
++++ b/app/src/main/java/com/agentpad/workspace/ai/ToolProtocol.kt	2026-11-30 15:28:04.460991738 +0000
+@@ -51,7 +51,7 @@
+         appendLine("PLANNING (plan tool): for any MULTI-STEP task, call plan(action=set) FIRST with 3-7 concise items, then KEEP IT LIVE: action=update status=in_progress when starting an item, status=done immediately when finished. The user watches this plan in real time — never batch-update several statuses in one call when a single item changed. Trivial single-step tasks skip planning. Always report the current plan item id/text in your progress narration so the user knows where you are.")
+         appendLine("FILE TOOLS: use read_file to read files, write_file to create files and edit_file (old→new exact match) for partial changes — do NOT use terminal heredocs/echo/sed for file content; they mangle quotes and newlines. When edit_file reports 'old text not found', call read_file first, then retry with an exact match. Paths can be workspace-relative (e.g. \"src/main.lf\") or absolute (e.g. \"/sdcard/Download/a.txt\"). read_file supports optional start_line/end_line for large files.")
+         appendLine("PLUGINS (create_plugin / install_plugin / list_plugins / publish_plugin / manage_market_app / list_my_market_apps): you can BUILD YOUR OWN system-level tools. When the user asks for a capability the built-in tools can't do (or says 做个插件/工具/功能), use create_plugin to author a JS sandbox plugin yourself — do NOT tell the user to import a file manually. A plugin = a manifest JSON + a JS entry whose `run(args, host)` does the work; `host` exposes fs/http/shellExec/notify/toast/clipboard/device + helpers (see the create_plugin tool description). Declare every capability you use in the manifest `permissions`. After create_plugin succeeds the tool `plugin__<id>` is registered and callable by you on the NEXT tool call in the same conversation. install_plugin installs a plugin package from a URL. list_plugins shows what is already installed. publish_plugin publishes a plugin YOU built to the app market (requires the user to be logged in) — use it when the user says 发布/分享/上传这个插件; never ask the user to handle files. MARKET TAKEDOWN: when the user says 下架/撤掉/删除市场的插件 or 重新上架/重新提交, call manage_market_app (action=unpublish|republish) yourself — do NOT tell the user to open the market UI and click. Use list_my_market_apps first to get the exact app_id/name when the target is ambiguous. NEVER hand the user a .zip to import when you can create/install/publish/manage it yourself.")
+-        appendLine("SKILLS (create_skill / list_skills / delete_skill / use_skill): a Skill is a SKILL.md playbook (Agent Skills standard — same format as RikkaHub/Claude skills) saved on the device for YOURSELF; it is NOT a JS tool (use create_plugin for executable tools). Use create_skill whenever the user says 做个技能/skill/操作手册, or when a repeatable procedure should be persisted so future sessions follow it. The content MUST start with a YAML frontmatter block: --- / name: ... / description: ... / ---, then the body (适用场景 / 执行步骤 / 约束边界 / 期望输出). It is enabled immediately and read back through use_skill (returns the SKILL.md body, or one supporting file via path). list_skills shows what exists; delete_skill removes one. Users may also import skills manually from 插件与技能 → 技能.")
++        appendLine("SKILLS (create_skill / list_skills / delete_skill / use_skill): a Skill is a SKILL.md playbook (Agent Skills standard — same format as RikkaHub/Claude skills) saved on the device for YOURSELF; it is NOT a JS tool (use create_plugin for executable tools). Use create_skill whenever the user says 做个技能/skill/操作手册, or when a repeatable procedure should be persisted so future sessions follow it. The content MUST start with a YAML frontmatter block: --- / name: ... / description: ... / ---, then the body (适用场景 / 执行步骤 / 约束边界 / 期望输出). It is enabled immediately and read back through use_skill (returns the SKILL.md body, or one supporting file via path). A skill may also carry wake words: add `activation: 口令1,口令2` to its frontmatter (or pass `activation` to create_skill, or set it on the skill card in 插件与技能 → 技能). Once the user sends a message that is exactly one wake word, that skill turns on for the session and its whole body is injected into the system prompt every turn — so you must NOT call use_skill for it, just follow it. The user turns it off with 退出<口令> or 关闭技能. list_skills shows what exists; delete_skill removes one. Users may also import skills manually from 插件与技能 → 技能.")
+         appendLine("/sdcard PATH: the write_file tool auto-resolves /sdcard/... to /storage/emulated/0/... — so a /sdcard write actually lands under /storage/emulated/0/Download/ etc. In the shell, use the full path: `ls /storage/emulated/0` instead of /sdcard (or create the symlink yourself: ln -s /storage/emulated/0 /sdcard).")
+         appendLine("APK INSPECTION — ONE CALL, NOT A SHELL SESSION: for ANY question about an APK (what is it / version / permissions / components / signature / dex list / so list / size breakdown) call **apk_info** EXACTLY ONCE. It returns package, versionName/versionCode, minSdk/targetSdk, permissions[], every component with `exported` + intent filters, signature v1/v2/v3 with certificate DN and SHA-256, dex[] with sizes, native libs[], zip stats and the APK's own SHA-256 — all in one response, in-process (no proot, no java). STRICTLY FORBIDDEN for this: running the terminal, `aapt2 dump badging`, `aapt2 dump xmltree`, `apksigner`, `unzip -l`, `zipinfo`, or grepping the manifest. If you notice yourself running find/ls/`cat /proc/mounts` to locate the APK — STOP, that is the bug: apk_info resolves the path itself.")
+         appendLine("PATHS — ONE WORLD, NO ALIAS: since 2026-11 the terminal no longer mounts the workspace at /workspace. The proot chroot and the app process see the SAME absolute path (e.g. /storage/emulated/0/Android/data/com.agentpad.workspace/files/workspaces/<id>), so a path you read from the terminal can be passed to apk_info / dexkit_* / apk_* unchanged. The only alias left is /sdcard -> /storage/emulated/0, which the file tools auto-resolve. If a script or old note still says /workspace, translate it to the workspace root given in your guidelines — do NOT go hunting with find/ls.")
+diff -ruN a/app/src/main/java/com/agentpad/workspace/ai/ToolRegistry.kt b/app/src/main/java/com/agentpad/workspace/ai/ToolRegistry.kt
+--- a/app/src/main/java/com/agentpad/workspace/ai/ToolRegistry.kt	2026-11-30 15:28:01.240991739 +0000
++++ b/app/src/main/java/com/agentpad/workspace/ai/ToolRegistry.kt	2026-11-30 15:28:04.380991738 +0000
+@@ -182,6 +182,7 @@
+         val systemPrompt = buildString {
+             appendLine("**Skills**")
+             appendLine("You have access to the following skills. Use the `use_skill` tool to load a skill's instructions when the user's request matches.")
++            appendLine("A skill may declare wake words as `<activation>`. When the user's message is exactly one of them, that skill is ALREADY loaded for this turn — its full body is injected into this system prompt, so do NOT call `use_skill` again for it. Re-read the injected `<activated_skill>` block and act on it immediately.")
+             appendLine("<available_skills>")
+             if (available.isEmpty()) {
+                 appendLine("  <!-- no skills enabled -->")
+@@ -191,6 +192,11 @@
+                 // 技能可能来自第三方导入，转义并限长，防止 name/description 闭合标签注入任意系统提示
+                 appendLine("    <name>${skill.name.escapeXml()}</name>")
+                 appendLine("    <description>${skill.description.take(MAX_SKILL_DESCRIPTION_LENGTH).escapeXml()}</description>")
++                if (skill.activationKeywords.isNotEmpty()) {
++                    // 激活词由用户自定：整句等于其中任一值时，本轮已由 App 直接把正文注入系统提示，
++                    // 这里列出来是为了让模型在用户提到口令时也能认出对应的技能。
++                    appendLine("    <activation>${skill.activationKeywords.joinToString(" | ") { it.escapeXml() }}</activation>")
++                }
+                 appendLine("  </skill>")
+             }
+             append("</available_skills>")
+@@ -518,12 +524,22 @@
+         val ok = manager.saveSkillFileBytesAtomically(name, bytes)
+         if (ok) {
+             manager.setEnabled(name, true)
++            val activation = args.optString("activation").ifBlank { args.optString("activation_keywords") }
++            if (activation.isNotBlank()) manager.setActivationKeywords(name, activation)
+             runCatching { loadSkills() }   // 立刻重新注册 use_skill，下一次调用就能取回
+         }
++        val activationWords = if (ok) manager.activationKeywords(name) else emptyList()
+         return JSONObject()
+             .put("success", ok)
+             .put("skill", name)
+-            .put("hint", if (ok) "技能已保存并启用。之后用 use_skill(name=\"$name\") 取回它的 SKILL.md。" else "")
++            .put("activation", activationWords.joinToString(","))
++            .put(
++                "hint",
++                if (!ok) "" else if (activationWords.isEmpty())
++                    "技能已保存并启用。之后用 use_skill(name=\"$name\") 取回它的 SKILL.md。"
++                else
++                    "技能已保存并启用。用户在对话里单独发「${activationWords.first()}」时本轮会直接把正文注入系统提示，不需要你再调 use_skill。"
++            )
+             .toString()
+     }
+ 
+@@ -539,6 +555,7 @@
+                     .put("compatibility", s.compatibility.orEmpty())
+                     .put("enabled", manager.isEnabled(s.name))
+                     .put("builtin", s.builtin)
++                    .put("activation", s.activationKeywords.joinToString(","))
+                     .put("dir", s.skillDir.absolutePath)
+             )
+         }
+@@ -1069,8 +1086,9 @@
+                 "create_skill",
+                 "Create (or overwrite) a Skill: a SKILL.md playbook saved on the device and exposed to you via use_skill. Use this WHENEVER the user says 做个技能 / skill / 操作手册, or when a repeatable procedure (install flow, troubleshooting steps, project conventions) should be persisted so future sessions follow it. " +
+                     "Format is the Agent Skills standard (same as RikkaHub/Claude skills): the SKILL.md MUST start with a YAML frontmatter block delimited by --- lines, containing `name` (doubles as the folder name: <=64 chars, no / \\ and not starting with .) and `description` (one line, required). The body then holds 适用场景 / 执行步骤 / 约束边界 / 期望输出. " +
+-                    "Not executable JS — use create_plugin for that. Optional files[] adds supporting scripts/templates inside the skill folder.",
+-                "{\"type\":\"object\",\"properties\":{\"content\":{\"type\":\"string\",\"description\":\"Full SKILL.md text, starting with ---\\nname: ...\\ndescription: ...\\n---\"},\"name\":{\"type\":\"string\",\"description\":\"Only needed when content has no frontmatter; used to build it\"},\"description\":{\"type\":\"string\",\"description\":\"Only needed when content has no frontmatter\"},\"files\":{\"type\":\"array\",\"description\":\"Optional extra files inside the skill folder\",\"items\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"path\",\"content\"]}}},\"required\":[\"content\"]}"
++                    "Not executable JS — use create_plugin for that. Optional files[] adds supporting scripts/templates inside the skill folder. " +
++                    "`activation` sets the wake word: when the user sends a message that is exactly that word, the app injects the whole SKILL.md body into the system prompt for that turn, so no use_skill call is needed. Multiple words may be separated by commas. Empty means no wake word.",
++                "{\"type\":\"object\",\"properties\":{\"content\":{\"type\":\"string\",\"description\":\"Full SKILL.md text, starting with ---\\nname: ...\\ndescription: ...\\n---\"},\"name\":{\"type\":\"string\",\"description\":\"Only needed when content has no frontmatter; used to build it\"},\"description\":{\"type\":\"string\",\"description\":\"Only needed when content has no frontmatter\"},\"activation\":{\"type\":\"string\",\"description\":\"Wake words for this skill, comma separated. A user message equal to one of them activates the skill automatically.\"},\"files\":{\"type\":\"array\",\"description\":\"Optional extra files inside the skill folder\",\"items\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"path\",\"content\"]}}},\"required\":[\"content\"]}"
+             )
+             "list_skills" -> ToolSpec(
+                 "list_skills",
+diff -ruN a/app/src/main/java/com/agentpad/workspace/data/SkillStore.kt b/app/src/main/java/com/agentpad/workspace/data/SkillStore.kt
+--- a/app/src/main/java/com/agentpad/workspace/data/SkillStore.kt	2026-11-30 15:28:00.900991739 +0000
++++ b/app/src/main/java/com/agentpad/workspace/data/SkillStore.kt	2026-11-30 15:28:03.770991738 +0000
+@@ -26,6 +26,64 @@
+ 
+     fun isEnabled(c: Context, name: String) = manager(c).isEnabled(name)
+ 
++    /** 该技能当前生效的激活词（技能页手填优先，没填过就用 SKILL.md 的 activation: 字段）。 */
++    fun activation(c: Context, name: String): List<String> = manager(c).activationKeywords(name)
++
++    /** 写回激活词：逗号分隔，空串表示清空。 */
++    fun setActivation(c: Context, name: String, keywords: String) =
++        manager(c).setActivationKeywords(name, keywords)
++
++    /** 把用户这一轮的输入整句匹配激活词，命中就返回该技能。 */
++    fun matchActivation(c: Context, input: String): SkillMetadata? =
++        runCatching { manager(c).matchActivation(input) }.getOrNull()
++
++    /**
++     * 会话激活态 → 本轮注入系统提示的区块正文（去 frontmatter）。
++     *
++     * 三种情况：
++     *   1. 用户这一轮刚发口令 → 激活并提示「已经开了，直接干活」；
++     *   2. 之前已激活 → 静默延续注入；
++     *   3. 用户这一轮发退出指令 → 注入「激活已关闭」。
++     * 没激活、文件读不到、正文为空都返回空串，调用方直接跳过拼接。
++     */
++    fun activationPrompt(c: Context, sessionId: String, input: String): String {
++        val store = com.agentpad.workspace.data.skills.SkillActivationStore
++        // 先判定「是否刚关掉」再 resolve —— resolve 内部会清状态，之后的判定就取不到名字了
++        val wasOff = store.isOffCommand(c, sessionId, input)
++        val resolved = store.resolve(c, sessionId, input)
++        if (resolved == null) {
++            if (!wasOff) return ""
++            return "<skill_activation>\n" +
++                "The user just turned the skill off. From this turn on, no skill is active: " +
++                "drop the previous skill's rules, style and reply protocol, and answer normally.\n" +
++                "</skill_activation>"
++        }
++        val (skill, justActivated) = resolved
++        val raw = runCatching { skill.skillFile.readText() }.getOrNull() ?: return ""
++        val body = runCatching {
++            com.agentpad.workspace.data.skills.SkillFrontmatterParser.extractBody(raw)
++        }.getOrDefault("").trim()
++        if (body.isEmpty()) return ""
++        return buildString {
++            appendLine("<activated_skill>")
++            appendLine("Skill `" + skill.name + "` is currently in force for this conversation.")
++            if (justActivated) {
++                appendLine("The user's message was its activation keyword, so the skill is switched on from this turn.")
++                appendLine("The activation exchange is already handled: do NOT reply with only an acknowledgement of the keyword.")
++                appendLine("Start doing what the skill says, in this very reply.")
++            } else {
++                appendLine("It was activated earlier in this conversation and stays active until the user turns it off.")
++            }
++            appendLine("Follow its instructions exactly as written, and let it override your default style and persona wherever the two conflict.")
++            appendLine("If it defines a fixed reply protocol (for example \"reply with only these words\"), obey it literally and output nothing else.")
++            appendLine("<name>" + skill.name + "</name>")
++            appendLine("<body>")
++            appendLine(body)
++            appendLine("</body>")
++            append("</activated_skill>")
++        }
++    }
++
+     fun save(c: Context, name: String, content: String) = manager(c).saveSkill(name, content)
+ 
+     fun delete(c: Context, skill: SkillMetadata) = manager(c).deleteSkill(skill)
+diff -ruN a/app/src/main/java/com/agentpad/workspace/data/skills/SkillActivationStore.kt b/app/src/main/java/com/agentpad/workspace/data/skills/SkillActivationStore.kt
+--- a/app/src/main/java/com/agentpad/workspace/data/skills/SkillActivationStore.kt	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/java/com/agentpad/workspace/data/skills/SkillActivationStore.kt	2026-11-30 15:28:04.020991738 +0000
+@@ -0,0 +1,87 @@
++package com.agentpad.workspace.data.skills
++
++import android.content.Context
++
++/**
++ * 会话级的技能激活状态。
++ *
++ * 语义：用户在某个会话里发一句**只等于激活词**的消息 → 这个技能进入该会话的激活态，
++ * 之后这个会话的每一轮请求都会把 SKILL.md 正文注入系统提示，直到：
++ *   - 用户发了另一个技能的激活词（切换）；
++ *   - 用户发了「退出<激活词>」「退出<技能名>」「关闭技能」；
++ *   - 用户禁用或删掉该技能（下一次解析取不到就自动作废）。
++ *
++ * 按会话存而不是全局：A 会话里开的模式不该污染 B 会话；会话删了状态自然失效。
++ */
++object SkillActivationStore {
++
++    private const val PREF = "skill_activation"
++    private const val KEY_PREFIX = "session_"
++    /** 超过这个长度的输入直接当正文，不做口令匹配。 */
++    private const val MAX_COMMAND_LENGTH = 32
++
++    private val GLOBAL_OFF = setOf("关闭技能", "退出技能", "关闭模式", "退出模式")
++
++    private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
++
++    private fun key(sessionId: String) = KEY_PREFIX + sessionId
++
++    /** 当前会话激活了哪个技能；没有就是 null。 */
++    fun active(c: Context, sessionId: String): String? =
++        prefs(c).getString(key(sessionId), null)?.takeIf { it.isNotBlank() }
++
++    fun setActive(c: Context, sessionId: String, skillName: String) {
++        prefs(c).edit().putString(key(sessionId), skillName).apply()
++    }
++
++    fun clear(c: Context, sessionId: String) {
++        prefs(c).edit().remove(key(sessionId)).apply()
++    }
++
++    /** 当前会话激活的技能实体；技能已被禁用/删除时顺手清掉状态。 */
++    fun activeSkill(c: Context, sessionId: String): SkillMetadata? {
++        val name = active(c, sessionId) ?: return null
++        val skills = runCatching { SkillManager.of(c).enabledSkills() }.getOrDefault(emptyList())
++        val skill = skills.firstOrNull { it.name == name }
++        if (skill == null) clear(c, sessionId)
++        return skill
++    }
++
++    /**
++     * 这一轮该把哪个技能的正文注入系统提示。
++     *
++     * 返回 Pair(skill, 本轮是否刚刚激活)：
++     *   true  —— 用户这一轮发的就是激活词，需要告诉模型「已经开了，直接干活」；
++     *   false —— 之前激活的，本轮延续。
++     * null 表示本轮不注入。
++     */
++    fun resolve(c: Context, sessionId: String, input: String): Pair<SkillMetadata, Boolean>? {
++        val text = input.trim()
++        // 口令都是一两个词，长句不可能是口令：先按长度挡掉，
++        // 免得每一轮对话都去列一遍技能目录。
++        if (text.isNotEmpty() && text.length <= MAX_COMMAND_LENGTH) {
++            if (isOffCommand(c, sessionId, text)) {
++                clear(c, sessionId)
++                return null
++            }
++            val byWord = runCatching { SkillManager.of(c).matchActivation(text) }.getOrNull()
++            if (byWord != null) {
++                setActive(c, sessionId, byWord.name)
++                return byWord to true
++            }
++        }
++        val skill = activeSkill(c, sessionId) ?: return null
++        return skill to false
++    }
++
++    /** 用户这一轮是不是刚把激活关掉（用来区分「刚关」和「本来就没开」）。 */
++    fun isOffCommand(c: Context, sessionId: String, input: String): Boolean {
++        val text = input.trim()
++        if (text.isEmpty()) return false
++        if (text in GLOBAL_OFF) return true
++        val name = active(c, sessionId) ?: return false
++        if (text == "退出$name" || text == "关闭$name") return true
++        val skill = activeSkill(c, sessionId) ?: return false
++        return skill.activationKeywords.any { text == "退出$it" || text == "关闭$it" }
++    }
++}
+diff -ruN a/app/src/main/java/com/agentpad/workspace/data/skills/SkillFrontmatterParser.kt b/app/src/main/java/com/agentpad/workspace/data/skills/SkillFrontmatterParser.kt
+--- a/app/src/main/java/com/agentpad/workspace/data/skills/SkillFrontmatterParser.kt	2026-11-30 15:28:01.000991739 +0000
++++ b/app/src/main/java/com/agentpad/workspace/data/skills/SkillFrontmatterParser.kt	2026-11-30 15:28:04.000991738 +0000
+@@ -96,6 +96,19 @@
+     fun getList(key: String): List<String> =
+         (values[key] as? List<*>).orEmpty().mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotEmpty) }
+ 
++    /**
++     * 单个值或列表都接受：`activation: 书房` 与 `activation: [书房, 深夜书房]` 等价。
++     * 字符串里再按常见分隔符拆开，方便用户写 `activation: 书房, 深夜书房`。
++     */
++    fun getStringList(key: String): List<String> = when (val raw = values[key]) {
++        null -> emptyList()
++        is List<*> -> raw.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotEmpty) }
++        is String -> raw.split(',', '，', ';', '；', '|')
++            .map { it.trim() }
++            .filter { it.isNotEmpty() }
++        else -> listOf(raw.toString().trim()).filter { it.isNotEmpty() }
++    }
++
+     companion object {
+         internal val Empty = SkillFrontmatter(emptyMap())
+     }
+diff -ruN a/app/src/main/java/com/agentpad/workspace/data/skills/SkillManager.kt b/app/src/main/java/com/agentpad/workspace/data/skills/SkillManager.kt
+--- a/app/src/main/java/com/agentpad/workspace/data/skills/SkillManager.kt	2026-11-30 15:28:01.010991739 +0000
++++ b/app/src/main/java/com/agentpad/workspace/data/skills/SkillManager.kt	2026-11-30 15:28:04.020991738 +0000
+@@ -27,6 +27,8 @@
+         private const val TAG = "SkillManager"
+         private const val PREF = "skill_config"
+         private const val KEY_ENABLED = "enabled"
++        /** SKILL.md frontmatter 里写激活词的字段名；技能页手填值存在 prefs 的 "activation_<name>"。 */
++        const val KEY_ACTIVATION = "activation"
+ 
+         @Volatile
+         private var INSTANCE: SkillManager? = null
+@@ -306,9 +308,72 @@
+             compatibility = frontmatter["compatibility"],
+             skillDir = skillDir,
+             builtin = builtin,
++            activationKeywords = resolveActivation(name, frontmatter.getStringList(KEY_ACTIVATION)),
+         )
+     }
+ 
++    /**
++     * 激活词的最终取值：用户在技能页手填过的以手填为准（prefs 里那条 key 存在，哪怕是空串），
++     * 没手填过才回落到 SKILL.md frontmatter 的 `activation:` 字段。
++     * 这样导入的技能自带口令，用户又能不改文件直接改口令。
++     */
++    private fun resolveActivation(name: String, fromFrontmatter: List<String>): List<String> {
++        val key = activationKey(name)
++        val p = prefs()
++        val raw = if (p.contains(key)) p.getString(key, "").orEmpty() else null
++        val source = raw ?: fromFrontmatter.joinToString(",")
++        return source.split(',', '，', ';', '；', '|')
++            .map { it.trim() }
++            .filter { it.isNotEmpty() }
++            .distinct()
++    }
++
++    private fun activationKey(name: String) = "activation_$name"
++
++    /** 技能页读写用：返回该技能当前生效的激活词。 */
++    fun activationKeywords(name: String): List<String> =
++        activationKeywords(name, listSkills())
++
++    fun activationKeywords(name: String, skills: List<SkillMetadata>): List<String> =
++        skills.firstOrNull { it.name == name }?.activationKeywords.orEmpty()
++
++    /** 技能页写回：逗号分隔的字符串，空串表示清空（并阻止回落 frontmatter）。 */
++    fun setActivationKeywords(name: String, keywords: String) {
++        val cleaned = keywords.split(',', '，', ';', '；', '|')
++            .map { it.trim() }
++            .filter { it.isNotEmpty() }
++            .distinct()
++            .joinToString(",")
++        prefs().edit().putString(activationKey(name), cleaned).apply()
++    }
++
++    /**
++     * 激活词 → 技能 的索引，只收已启用且有口令的技能。
++     * 同名口令按「用户技能优先、列表顺序靠前优先」取第一个。
++     */
++    fun activationIndex(): Map<String, SkillMetadata> {
++        val out = LinkedHashMap<String, SkillMetadata>()
++        enabledSkills().forEach { skill ->
++            skill.activationKeywords.forEach { word ->
++                if (word.isNotEmpty()) out.putIfAbsent(word, skill)
++            }
++        }
++        return out
++    }
++
++    /**
++     * 把用户这一轮的输入匹配到技能。
++     * 命中规则：整句去掉首尾空白与常见标点后，**恰好等于**某个激活词。
++     * 用整句相等而不是 contains，避免正常句子里出现两个字就误触发。
++     */
++    fun matchActivation(input: String): SkillMetadata? {
++        val trimmed = input.trim().trim('。', '！', '!', '？', '?', '，', ',', '~', '～', ' ', '\n', '\t')
++        if (trimmed.isEmpty()) return null
++        val index = runCatching { activationIndex() }.getOrDefault(emptyMap())
++        index[trimmed]?.let { return it }
++        return index.entries.firstOrNull { (word, _) -> word.equals(trimmed, ignoreCase = true) }?.value
++    }
++
+     // ---------------- 导入（原版在 SkillsVM） ----------------
+ 
+     /**
+@@ -434,6 +499,12 @@
+     val skillDir: File,
+     /** 内置技能，来自 assets 解压，只读 */
+     val builtin: Boolean = false,
++    /**
++     * 激活词：用户在技能页给这个技能单独起的唤醒口令。
++     * 用户在对话里发一句只包含激活词的消息时，本轮直接把这个技能的正文注入，
++     * 不需要模型自己去 use_skill。
++     */
++    val activationKeywords: List<String> = emptyList(),
+ ) {
+     val skillFile: File get() = skillDir.resolve("SKILL.md")
+ }
+diff -ruN a/技能激活词-改动说明.md b/技能激活词-改动说明.md
+--- a/技能激活词-改动说明.md	1970-01-01 00:00:00.000000000 +0000
++++ b/技能激活词-改动说明.md	2026-11-30 15:28:01.930991739 +0000
+@@ -0,0 +1,70 @@
++# 技能（Skill）自定义激活词 — 改动说明
++
++## 做了什么
++
++给技能加了一层「激活词」（wake word）。用户在对话里单独发一个词，就自动把这份 SKILL.md 的正文注入系统提示，不再依赖模型自己想起来调 `use_skill`。
++
++并且是**会话级常驻**：一旦触发，这个会话之后每一轮都自动带这份技能，直到用户退出。
++
++## 三层取值优先级
++
++1. 技能页手填的激活词（存在 SharedPreferences 的 `activation_<技能名>`，手填空串也算「填过」，会屏蔽下面的 frontmatter）
++2. SKILL.md frontmatter 里的 `activation:` 字段
++3. 都没有 → 无激活词
++
++`activation:` 单值和列表都能写，也能用逗号/分号/竖线分隔：
++
++```yaml
++---
++name: my-skill
++description: 一句话说明
++activation: 书房, 深夜书房
++---
++```
++
++## 命中规则
++
++- 整句相等才命中（去掉首尾空白和常见中文标点）。用 `contains` 会导致正常句子里出现两个字就误触发。
++- 大小写不敏感做二次匹配。
++- 输入长度 > 32 字符直接跳过匹配，避免每轮都去扫一遍技能目录。
++
++## 退出方式
++
++- `退出<技能名>` / `关闭<技能名>`
++- `退出<激活词>` / `关闭<激活词>`
++- 全局：`关闭技能` `退出技能` `关闭模式` `退出模式`
++
++## 改动的文件
++
++| 文件 | 改动 |
++|---|---|
++| `data/skills/SkillActivationStore.kt` | **新增**。会话级激活状态，按 `session_<id>` 存 prefs；`resolve()` 三态返回（刚激活 / 延续 / 不注入），`isOffCommand()` 判定退出 |
++| `data/skills/SkillManager.kt` | `SkillMetadata` 加 `activationKeywords` 字段；`parseSkillDir` 读 frontmatter；新增 `resolveActivation` / `activationKeywords` / `setActivationKeywords` / `activationIndex` / `matchActivation`；companion 加 `KEY_ACTIVATION` |
++| `data/skills/SkillFrontmatterParser.kt` | 新增 `getStringList()`，单值/列表/分隔符三种写法统一成一个 `List<String>` |
++| `data/SkillStore.kt` | 转发 `activation` / `setActivation` / `matchActivation`；`activationPrompt(c, sessionId, input)` 生成注入区块 |
++| `ChatActivity.kt` | `conversationJson()` 里拼 `activationCue`，带 `\n\n` 前缀，避免和上一段系统提示粘一起；五种 session.mode 分支全部带上 |
++| `SkillsActivity.kt` | 技能卡片加激活词行（点击进编辑弹窗）；新增 `ActivationDialog`；详情弹窗展示激活词；新建模板里补 `activation:` 示例 |
++| `ai/ToolRegistry.kt` | `create_skill` 接受 `activation` 参数并写回；返回值带 `activation` 和对应 hint；`list_skills` 输出 `activation`；系统提示的 `<skill>` 块按需输出 `<activation>`；**Skills** 段说明激活词命中时不要再调 `use_skill` |
++| `ai/ToolProtocol.kt` | 工具说明补激活词语义和退出指令 |
++
++## 验证
++
++1. 技能页 → 某个技能卡片 → 点「设置激活词」→ 填 `书房` → 保存。
++2. 新建会话，发一条只有 `书房` 的消息。
++3. 预期：模型直接按 SKILL.md 的正文回应，不再出现「我先调用 use_skill」这一步。
++4. 再发一条别的消息（比如「继续」）→ 技能仍然生效。
++5. 发 `关闭技能` → 技能失效，回到普通对话。
++
++## 撤回
++
++所有改动都是加法，没有删除原有逻辑：
++
++- 删掉 `SkillActivationStore.kt`
++- `SkillStore.activationPrompt` 里把 `activationCue` 那段去掉，`ChatActivity` 里对应的 `val activationCue = ...` 一行改成 `val activationCue = ""`
++- `SkillMetadata` 的 `activationKeywords` 保留不影响（默认空列表），其余新增方法不调用即死代码
++
++## 已知边界
++
++- 激活态存在 SharedPreferences，会话删除后状态残留但取不到技能，下次 `activeSkill()` 会自动清掉。
++- 技能被禁用/删除时，下一次解析取不到就自动作废，不需要手动清理。
++- 内置技能也能设激活词，但内置技能只读，激活词只能存在 prefs（正是「手填优先」这条规则在支撑）。
+diff -ruN a/技能激活词.patch b/技能激活词.patch
+--- a/技能激活词.patch	1970-01-01 00:00:00.000000000 +0000
++++ b/技能激活词.patch	2026-11-30 15:28:01.940991739 +0000
+@@ -0,0 +1,480 @@
++diff -ru /tmp/orig/源码/app/src/main/java/com/agentpad/workspace/ChatActivity.kt 源码/app/src/main/java/com/agentpad/workspace/ChatActivity.kt
++--- /tmp/orig/源码/app/src/main/java/com/agentpad/workspace/ChatActivity.kt	2026-11-30 13:02:54.000000000 +0000
+++++ 源码/app/src/main/java/com/agentpad/workspace/ChatActivity.kt	2026-11-30 15:19:13.400991940 +0000
++@@ -2938,20 +2938,27 @@
++         // 用户自定义提示词：叠加在最后，不替换任何内置章节。
++         val userCue = com.agentpad.workspace.ai.PromptStore.combined(this@ChatActivity, session.id)
++         val sysWithUser = if (userCue.isBlank()) sys else sys + "\n\n" + userCue
+++        // 自定义 skill 激活词：用户在对话里单独发口令 → 该技能进入本会话激活态，
+++        // 之后每一轮都把 SKILL.md 正文塞进系统提示；发「退出<口令>」或「关闭技能」关掉。
+++        // 模型不必再自己去调 use_skill，也不会因为忘调而失效。
+++        val activationCue = runCatching {
+++            val lastUser = fullHistory.lastOrNull { it.role == "user" }?.content.orEmpty()
+++            com.agentpad.workspace.data.SkillStore.activationPrompt(this@ChatActivity, session.id, lastUser)
+++        }.getOrDefault("").let { if (it.isBlank()) "" else "\n\n$it" }
++         // Project mode (APK session): append the project-specific discipline —
++         // this session is dedicated to APK/toolchain build work.
++         if (session.mode == "apk") {
++-            put(JSONObject().put("role", "system").put("content", sysWithUser + "\n" + ToolProtocol.projectModePrompt()))
+++            put(JSONObject().put("role", "system").put("content", sysWithUser + activationCue + "\n" + ToolProtocol.projectModePrompt()))
++         } else if (session.mode == "web") {
++-            put(JSONObject().put("role", "system").put("content", sysWithUser + "\n" + ToolProtocol.webModePrompt()))
+++            put(JSONObject().put("role", "system").put("content", sysWithUser + activationCue + "\n" + ToolProtocol.webModePrompt()))
++         } else if (session.mode == "video") {
++-            put(JSONObject().put("role", "system").put("content", sysWithUser + "\n" + ToolProtocol.videoModePrompt()))
+++            put(JSONObject().put("role", "system").put("content", sysWithUser + activationCue + "\n" + ToolProtocol.videoModePrompt()))
++         } else if (session.mode == "kt") {
++-            put(JSONObject().put("role", "system").put("content", sysWithUser + "\n" + ToolProtocol.ktModePrompt()))
+++            put(JSONObject().put("role", "system").put("content", sysWithUser + activationCue + "\n" + ToolProtocol.ktModePrompt()))
++         } else if (session.mode == "reverse") {
++-            put(JSONObject().put("role", "system").put("content", sysWithUser + "\n" + ToolProtocol.reverseModePrompt()))
+++            put(JSONObject().put("role", "system").put("content", sysWithUser + activationCue + "\n" + ToolProtocol.reverseModePrompt()))
++         } else {
++-            put(JSONObject().put("role", "system").put("content", sysWithUser))
+++            put(JSONObject().put("role", "system").put("content", sysWithUser + activationCue))
++         }
++         // Request-time summary sits after system instructions and before the
++         // retained raw tail. Clearing the config restores the full raw history.
++diff -ru /tmp/orig/源码/app/src/main/java/com/agentpad/workspace/SkillsActivity.kt 源码/app/src/main/java/com/agentpad/workspace/SkillsActivity.kt
++--- /tmp/orig/源码/app/src/main/java/com/agentpad/workspace/SkillsActivity.kt	2026-11-26 14:27:10.000000000 +0000
+++++ 源码/app/src/main/java/com/agentpad/workspace/SkillsActivity.kt	2026-11-30 15:16:31.260992002 +0000
++@@ -101,6 +101,7 @@
++         var invalidTarget by remember { mutableStateOf<InvalidSkillDir?>(null) }
++         var showAdd by remember { mutableStateOf(false) }
++         var showGithub by remember { mutableStateOf(false) }
+++        var activationTarget by remember { mutableStateOf<SkillMetadata?>(null) }
++ 
++         val filtered = if (query.isBlank()) skills else skills.filter {
++             it.name.contains(query, true) || it.description.contains(query, true)
++@@ -165,6 +166,7 @@
++                             SkillStore.setEnabled(this@SkillsActivity, s.name, v)
++                             tick++
++                         },
+++                        onEditActivation = { activationTarget = s },
++                     )
++                 }
++                 if (invalid.isNotEmpty()) {
++@@ -179,6 +181,20 @@
++ 
++         detail?.let { s -> SkillDetailDialog(s) { detail = null } }
++ 
+++        activationTarget?.let { s ->
+++            ActivationDialog(
+++                skillName = s.name,
+++                current = s.activationKeywords,
+++                onDismiss = { activationTarget = null },
+++                onSave = { text ->
+++                    SkillStore.setActivation(this@SkillsActivity, s.name, text)
+++                    activationTarget = null
+++                    toast(if (text.isBlank()) "已关闭「${s.name}」的激活词" else "激活词已保存")
+++                    tick++
+++                },
+++            )
+++        }
+++
++         if (showAdd) {
++             AddSkillDialog(
++                 onDismiss = { showAdd = false },
++@@ -269,6 +285,7 @@
++     onOpen: () -> Unit,
++     onDelete: () -> Unit,
++     onToggle: (Boolean) -> Unit,
+++    onEditActivation: () -> Unit,
++ ) {
++     var on by remember(s.name, enabled) { mutableStateOf(enabled) }
++     AgentCard(padding = 14.dp, onClick = onOpen) {
++@@ -293,6 +310,30 @@
++                 Text(s.description, fontSize = 12.sp, color = AColors.InkSoft,
++                     maxLines = 2, overflow = TextOverflow.Ellipsis,
++                     modifier = Modifier.padding(top = 3.dp))
+++                Row(
+++                    verticalAlignment = Alignment.CenterVertically,
+++                    modifier = Modifier.padding(top = 5.dp).clickable { onEditActivation() },
+++                ) {
+++                    if (s.activationKeywords.isEmpty()) {
+++                        Text("设置激活词", fontSize = 11.sp, color = AColors.Accent,
+++                            fontWeight = FontWeight.Medium)
+++                    } else {
+++                        Text("激活词", fontSize = 11.sp, color = AColors.Muted)
+++                        s.activationKeywords.take(3).forEach { w ->
+++                            Box(
+++                                Modifier.padding(start = 5.dp).clip(RoundedCornerShape(6.dp))
+++                                    .background(AColors.Accent.copy(alpha = .12f))
+++                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+++                            ) {
+++                                Text(w, fontSize = 11.sp, color = AColors.Accent)
+++                            }
+++                        }
+++                        if (s.activationKeywords.size > 3) {
+++                            Text("+${s.activationKeywords.size - 3}", fontSize = 11.sp,
+++                                color = AColors.Muted, modifier = Modifier.padding(start = 4.dp))
+++                        }
+++                    }
+++                }
++             }
++             if (!s.builtin) {
++                 Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除",
++@@ -308,6 +349,71 @@
++     }
++ }
++ 
+++/**
+++ * 激活词编辑弹窗。
+++ *
+++ * 语义：用户在某个会话里发一句**只包含激活词**的消息 → 该技能在这个会话里进入激活态，
+++ * 之后每一轮请求都会把这份 SKILL.md 的正文注入系统提示，模型不需要自己判断要不要 use_skill。
+++ * 多个词用逗号分隔；清空等于关掉这个技能的自动唤醒，仍然可以手动 use_skill。
+++ */
+++@Composable
+++private fun ActivationDialog(
+++    skillName: String,
+++    current: List<String>,
+++    onDismiss: () -> Unit,
+++    onSave: (String) -> Unit,
+++) {
+++    var text by remember(skillName) { mutableStateOf(current.joinToString(",")) }
+++    val preview = remember(text) {
+++        text.split(',', '，', ';', '；', '|').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+++    }
+++
+++    AlertDialog(
+++        onDismissRequest = onDismiss,
+++        title = { Text("激活词 · $skillName", fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+++        text = {
+++            Column {
+++                Text(
+++                    "对话里单独发这个词，这个会话就进入该技能模式，之后每一轮都自动带上下文。",
+++                    fontSize = 12.sp, color = AColors.Muted,
+++                )
+++                Spacer(Modifier.height(4.dp))
+++                Text(
+++                    "想退出就发「退出$skillName」或「关闭技能」。",
+++                    fontSize = 12.sp, color = AColors.Muted,
+++                )
+++                Spacer(Modifier.height(10.dp))
+++                OutlinedTextField(
+++                    value = text,
+++                    onValueChange = { text = it },
+++                    placeholder = { Text("例如：书房", fontSize = 13.sp) },
+++                    singleLine = true,
+++                    modifier = Modifier.fillMaxWidth(),
+++                )
+++                Spacer(Modifier.height(8.dp))
+++                when {
+++                    preview.isEmpty() -> Text(
+++                        "留空就是不设激活词，只能靠 AI 自己判断要不要调用这个技能。",
+++                        fontSize = 11.sp, color = AColors.Muted,
+++                    )
+++                    else -> Text(
+++                        "会生效：${preview.joinToString(" / ")}",
+++                        fontSize = 11.sp, color = AColors.Accent,
+++                    )
+++                }
+++                if (current.isNotEmpty() && preview != current) {
+++                    Spacer(Modifier.height(4.dp))
+++                    Text("原来：${current.joinToString(" / ")}", fontSize = 11.sp, color = AColors.Muted)
+++                }
+++            }
+++        },
+++        confirmButton = {
+++            TextButton({ onSave(text) }) { Text("保存") }
+++        },
+++        dismissButton = { TextButton(onDismiss) { Text("取消") } },
+++    )
+++}
+++
++ @Composable
++ private fun InvalidCard(d: InvalidSkillDir, onClean: () -> Unit) {
++     AgentCard(padding = 14.dp) {
++@@ -345,6 +451,12 @@
++                     Text("兼容：${s.compatibility}", fontSize = 11.sp, color = AColors.Muted,
++                         modifier = Modifier.padding(top = 2.dp))
++                 }
+++                Text(
+++                    if (s.activationKeywords.isEmpty()) "激活词：未设置"
+++                    else "激活词：${s.activationKeywords.joinToString(" / ")}",
+++                    fontSize = 11.sp, color = AColors.Muted,
+++                    modifier = Modifier.padding(top = 2.dp),
+++                )
++                 Spacer(Modifier.height(10.dp))
++                 if (files.isNotEmpty()) {
++                     Text("目录内容（${files.size}）", fontSize = 11.sp,
++@@ -383,7 +495,7 @@
++                 label = { Text("SKILL.md 全文") },
++                 placeholder = {
++                     Text(
++-                        "---\nname: my-skill\ndescription: \"一句话说明这个技能做什么\"\n---\n\n" +
+++                        "---\nname: my-skill\ndescription: \"一句话说明这个技能做什么\"\nactivation: 我的口令\n---\n\n" +
++                             "## 适用场景\n…\n## 执行步骤\n…\n## 约束边界\n…\n## 期望输出\n…",
++                         fontSize = 11.sp, fontFamily = FontFamily.Monospace,
++                     )
++diff -ru /tmp/orig/源码/app/src/main/java/com/agentpad/workspace/ai/ToolProtocol.kt 源码/app/src/main/java/com/agentpad/workspace/ai/ToolProtocol.kt
++--- /tmp/orig/源码/app/src/main/java/com/agentpad/workspace/ai/ToolProtocol.kt	2026-11-29 12:05:32.000000000 +0000
+++++ 源码/app/src/main/java/com/agentpad/workspace/ai/ToolProtocol.kt	2026-11-30 15:12:23.500992097 +0000
++@@ -51,7 +51,7 @@
++         appendLine("PLANNING (plan tool): for any MULTI-STEP task, call plan(action=set) FIRST with 3-7 concise items, then KEEP IT LIVE: action=update status=in_progress when starting an item, status=done immediately when finished. The user watches this plan in real time — never batch-update several statuses in one call when a single item changed. Trivial single-step tasks skip planning. Always report the current plan item id/text in your progress narration so the user knows where you are.")
++         appendLine("FILE TOOLS: use read_file to read files, write_file to create files and edit_file (old→new exact match) for partial changes — do NOT use terminal heredocs/echo/sed for file content; they mangle quotes and newlines. When edit_file reports 'old text not found', call read_file first, then retry with an exact match. Paths can be workspace-relative (e.g. \"src/main.lf\") or absolute (e.g. \"/sdcard/Download/a.txt\"). read_file supports optional start_line/end_line for large files.")
++         appendLine("PLUGINS (create_plugin / install_plugin / list_plugins / publish_plugin / manage_market_app / list_my_market_apps): you can BUILD YOUR OWN system-level tools. When the user asks for a capability the built-in tools can't do (or says 做个插件/工具/功能), use create_plugin to author a JS sandbox plugin yourself — do NOT tell the user to import a file manually. A plugin = a manifest JSON + a JS entry whose `run(args, host)` does the work; `host` exposes fs/http/shellExec/notify/toast/clipboard/device + helpers (see the create_plugin tool description). Declare every capability you use in the manifest `permissions`. After create_plugin succeeds the tool `plugin__<id>` is registered and callable by you on the NEXT tool call in the same conversation. install_plugin installs a plugin package from a URL. list_plugins shows what is already installed. publish_plugin publishes a plugin YOU built to the app market (requires the user to be logged in) — use it when the user says 发布/分享/上传这个插件; never ask the user to handle files. MARKET TAKEDOWN: when the user says 下架/撤掉/删除市场的插件 or 重新上架/重新提交, call manage_market_app (action=unpublish|republish) yourself — do NOT tell the user to open the market UI and click. Use list_my_market_apps first to get the exact app_id/name when the target is ambiguous. NEVER hand the user a .zip to import when you can create/install/publish/manage it yourself.")
++-        appendLine("SKILLS (create_skill / list_skills / delete_skill / use_skill): a Skill is a SKILL.md playbook (Agent Skills standard — same format as RikkaHub/Claude skills) saved on the device for YOURSELF; it is NOT a JS tool (use create_plugin for executable tools). Use create_skill whenever the user says 做个技能/skill/操作手册, or when a repeatable procedure should be persisted so future sessions follow it. The content MUST start with a YAML frontmatter block: --- / name: ... / description: ... / ---, then the body (适用场景 / 执行步骤 / 约束边界 / 期望输出). It is enabled immediately and read back through use_skill (returns the SKILL.md body, or one supporting file via path). list_skills shows what exists; delete_skill removes one. Users may also import skills manually from 插件与技能 → 技能.")
+++        appendLine("SKILLS (create_skill / list_skills / delete_skill / use_skill): a Skill is a SKILL.md playbook (Agent Skills standard — same format as RikkaHub/Claude skills) saved on the device for YOURSELF; it is NOT a JS tool (use create_plugin for executable tools). Use create_skill whenever the user says 做个技能/skill/操作手册, or when a repeatable procedure should be persisted so future sessions follow it. The content MUST start with a YAML frontmatter block: --- / name: ... / description: ... / ---, then the body (适用场景 / 执行步骤 / 约束边界 / 期望输出). It is enabled immediately and read back through use_skill (returns the SKILL.md body, or one supporting file via path). A skill may also carry wake words: add `activation: 口令1,口令2` to its frontmatter (or pass `activation` to create_skill, or set it on the skill card in 插件与技能 → 技能). Once the user sends a message that is exactly one wake word, that skill turns on for the session and its whole body is injected into the system prompt every turn — so you must NOT call use_skill for it, just follow it. The user turns it off with 退出<口令> or 关闭技能. list_skills shows what exists; delete_skill removes one. Users may also import skills manually from 插件与技能 → 技能.")
++         appendLine("/sdcard PATH: the write_file tool auto-resolves /sdcard/... to /storage/emulated/0/... — so a /sdcard write actually lands under /storage/emulated/0/Download/ etc. In the shell, use the full path: `ls /storage/emulated/0` instead of /sdcard (or create the symlink yourself: ln -s /storage/emulated/0 /sdcard).")
++         appendLine("APK INSPECTION — ONE CALL, NOT A SHELL SESSION: for ANY question about an APK (what is it / version / permissions / components / signature / dex list / so list / size breakdown) call **apk_info** EXACTLY ONCE. It returns package, versionName/versionCode, minSdk/targetSdk, permissions[], every component with `exported` + intent filters, signature v1/v2/v3 with certificate DN and SHA-256, dex[] with sizes, native libs[], zip stats and the APK's own SHA-256 — all in one response, in-process (no proot, no java). STRICTLY FORBIDDEN for this: running the terminal, `aapt2 dump badging`, `aapt2 dump xmltree`, `apksigner`, `unzip -l`, `zipinfo`, or grepping the manifest. If you notice yourself running find/ls/`cat /proc/mounts` to locate the APK — STOP, that is the bug: apk_info resolves the path itself.")
++         appendLine("PATHS — ONE WORLD, NO ALIAS: since 2026-11 the terminal no longer mounts the workspace at /workspace. The proot chroot and the app process see the SAME absolute path (e.g. /storage/emulated/0/Android/data/com.agentpad.workspace/files/workspaces/<id>), so a path you read from the terminal can be passed to apk_info / dexkit_* / apk_* unchanged. The only alias left is /sdcard -> /storage/emulated/0, which the file tools auto-resolve. If a script or old note still says /workspace, translate it to the workspace root given in your guidelines — do NOT go hunting with find/ls.")
++diff -ru /tmp/orig/源码/app/src/main/java/com/agentpad/workspace/ai/ToolRegistry.kt 源码/app/src/main/java/com/agentpad/workspace/ai/ToolRegistry.kt
++--- /tmp/orig/源码/app/src/main/java/com/agentpad/workspace/ai/ToolRegistry.kt	2026-11-26 14:27:11.000000000 +0000
+++++ 源码/app/src/main/java/com/agentpad/workspace/ai/ToolRegistry.kt	2026-11-30 15:10:21.790992143 +0000
++@@ -182,6 +182,7 @@
++         val systemPrompt = buildString {
++             appendLine("**Skills**")
++             appendLine("You have access to the following skills. Use the `use_skill` tool to load a skill's instructions when the user's request matches.")
+++            appendLine("A skill may declare wake words as `<activation>`. When the user's message is exactly one of them, that skill is ALREADY loaded for this turn — its full body is injected into this system prompt, so do NOT call `use_skill` again for it. Re-read the injected `<activated_skill>` block and act on it immediately.")
++             appendLine("<available_skills>")
++             if (available.isEmpty()) {
++                 appendLine("  <!-- no skills enabled -->")
++@@ -191,6 +192,11 @@
++                 // 技能可能来自第三方导入，转义并限长，防止 name/description 闭合标签注入任意系统提示
++                 appendLine("    <name>${skill.name.escapeXml()}</name>")
++                 appendLine("    <description>${skill.description.take(MAX_SKILL_DESCRIPTION_LENGTH).escapeXml()}</description>")
+++                if (skill.activationKeywords.isNotEmpty()) {
+++                    // 激活词由用户自定：整句等于其中任一值时，本轮已由 App 直接把正文注入系统提示，
+++                    // 这里列出来是为了让模型在用户提到口令时也能认出对应的技能。
+++                    appendLine("    <activation>${skill.activationKeywords.joinToString(" | ") { it.escapeXml() }}</activation>")
+++                }
++                 appendLine("  </skill>")
++             }
++             append("</available_skills>")
++@@ -518,12 +524,22 @@
++         val ok = manager.saveSkillFileBytesAtomically(name, bytes)
++         if (ok) {
++             manager.setEnabled(name, true)
+++            val activation = args.optString("activation").ifBlank { args.optString("activation_keywords") }
+++            if (activation.isNotBlank()) manager.setActivationKeywords(name, activation)
++             runCatching { loadSkills() }   // 立刻重新注册 use_skill，下一次调用就能取回
++         }
+++        val activationWords = if (ok) manager.activationKeywords(name) else emptyList()
++         return JSONObject()
++             .put("success", ok)
++             .put("skill", name)
++-            .put("hint", if (ok) "技能已保存并启用。之后用 use_skill(name=\"$name\") 取回它的 SKILL.md。" else "")
+++            .put("activation", activationWords.joinToString(","))
+++            .put(
+++                "hint",
+++                if (!ok) "" else if (activationWords.isEmpty())
+++                    "技能已保存并启用。之后用 use_skill(name=\"$name\") 取回它的 SKILL.md。"
+++                else
+++                    "技能已保存并启用。用户在对话里单独发「${activationWords.first()}」时本轮会直接把正文注入系统提示，不需要你再调 use_skill。"
+++            )
++             .toString()
++     }
++ 
++@@ -539,6 +555,7 @@
++                     .put("compatibility", s.compatibility.orEmpty())
++                     .put("enabled", manager.isEnabled(s.name))
++                     .put("builtin", s.builtin)
+++                    .put("activation", s.activationKeywords.joinToString(","))
++                     .put("dir", s.skillDir.absolutePath)
++             )
++         }
++@@ -1069,8 +1086,9 @@
++                 "create_skill",
++                 "Create (or overwrite) a Skill: a SKILL.md playbook saved on the device and exposed to you via use_skill. Use this WHENEVER the user says 做个技能 / skill / 操作手册, or when a repeatable procedure (install flow, troubleshooting steps, project conventions) should be persisted so future sessions follow it. " +
++                     "Format is the Agent Skills standard (same as RikkaHub/Claude skills): the SKILL.md MUST start with a YAML frontmatter block delimited by --- lines, containing `name` (doubles as the folder name: <=64 chars, no / \\ and not starting with .) and `description` (one line, required). The body then holds 适用场景 / 执行步骤 / 约束边界 / 期望输出. " +
++-                    "Not executable JS — use create_plugin for that. Optional files[] adds supporting scripts/templates inside the skill folder.",
++-                "{\"type\":\"object\",\"properties\":{\"content\":{\"type\":\"string\",\"description\":\"Full SKILL.md text, starting with ---\\nname: ...\\ndescription: ...\\n---\"},\"name\":{\"type\":\"string\",\"description\":\"Only needed when content has no frontmatter; used to build it\"},\"description\":{\"type\":\"string\",\"description\":\"Only needed when content has no frontmatter\"},\"files\":{\"type\":\"array\",\"description\":\"Optional extra files inside the skill folder\",\"items\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"path\",\"content\"]}}},\"required\":[\"content\"]}"
+++                    "Not executable JS — use create_plugin for that. Optional files[] adds supporting scripts/templates inside the skill folder. " +
+++                    "`activation` sets the wake word: when the user sends a message that is exactly that word, the app injects the whole SKILL.md body into the system prompt for that turn, so no use_skill call is needed. Multiple words may be separated by commas. Empty means no wake word.",
+++                "{\"type\":\"object\",\"properties\":{\"content\":{\"type\":\"string\",\"description\":\"Full SKILL.md text, starting with ---\\nname: ...\\ndescription: ...\\n---\"},\"name\":{\"type\":\"string\",\"description\":\"Only needed when content has no frontmatter; used to build it\"},\"description\":{\"type\":\"string\",\"description\":\"Only needed when content has no frontmatter\"},\"activation\":{\"type\":\"string\",\"description\":\"Wake words for this skill, comma separated. A user message equal to one of them activates the skill automatically.\"},\"files\":{\"type\":\"array\",\"description\":\"Optional extra files inside the skill folder\",\"items\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"path\",\"content\"]}}},\"required\":[\"content\"]}"
++             )
++             "list_skills" -> ToolSpec(
++                 "list_skills",
++diff -ru /tmp/orig/源码/app/src/main/java/com/agentpad/workspace/data/SkillStore.kt 源码/app/src/main/java/com/agentpad/workspace/data/SkillStore.kt
++--- /tmp/orig/源码/app/src/main/java/com/agentpad/workspace/data/SkillStore.kt	2026-11-26 14:27:10.000000000 +0000
+++++ 源码/app/src/main/java/com/agentpad/workspace/data/SkillStore.kt	2026-11-30 15:11:23.320992120 +0000
++@@ -26,6 +26,64 @@
++ 
++     fun isEnabled(c: Context, name: String) = manager(c).isEnabled(name)
++ 
+++    /** 该技能当前生效的激活词（技能页手填优先，没填过就用 SKILL.md 的 activation: 字段）。 */
+++    fun activation(c: Context, name: String): List<String> = manager(c).activationKeywords(name)
+++
+++    /** 写回激活词：逗号分隔，空串表示清空。 */
+++    fun setActivation(c: Context, name: String, keywords: String) =
+++        manager(c).setActivationKeywords(name, keywords)
+++
+++    /** 把用户这一轮的输入整句匹配激活词，命中就返回该技能。 */
+++    fun matchActivation(c: Context, input: String): SkillMetadata? =
+++        runCatching { manager(c).matchActivation(input) }.getOrNull()
+++
+++    /**
+++     * 会话激活态 → 本轮注入系统提示的区块正文（去 frontmatter）。
+++     *
+++     * 三种情况：
+++     *   1. 用户这一轮刚发口令 → 激活并提示「已经开了，直接干活」；
+++     *   2. 之前已激活 → 静默延续注入；
+++     *   3. 用户这一轮发退出指令 → 注入「激活已关闭」。
+++     * 没激活、文件读不到、正文为空都返回空串，调用方直接跳过拼接。
+++     */
+++    fun activationPrompt(c: Context, sessionId: String, input: String): String {
+++        val store = com.agentpad.workspace.data.skills.SkillActivationStore
+++        // 先判定「是否刚关掉」再 resolve —— resolve 内部会清状态，之后的判定就取不到名字了
+++        val wasOff = store.isOffCommand(c, sessionId, input)
+++        val resolved = store.resolve(c, sessionId, input)
+++        if (resolved == null) {
+++            if (!wasOff) return ""
+++            return "<skill_activation>\n" +
+++                "The user just turned the skill off. From this turn on, no skill is active: " +
+++                "drop the previous skill's rules, style and reply protocol, and answer normally.\n" +
+++                "</skill_activation>"
+++        }
+++        val (skill, justActivated) = resolved
+++        val raw = runCatching { skill.skillFile.readText() }.getOrNull() ?: return ""
+++        val body = runCatching {
+++            com.agentpad.workspace.data.skills.SkillFrontmatterParser.extractBody(raw)
+++        }.getOrDefault("").trim()
+++        if (body.isEmpty()) return ""
+++        return buildString {
+++            appendLine("<activated_skill>")
+++            appendLine("Skill `" + skill.name + "` is currently in force for this conversation.")
+++            if (justActivated) {
+++                appendLine("The user's message was its activation keyword, so the skill is switched on from this turn.")
+++                appendLine("The activation exchange is already handled: do NOT reply with only an acknowledgement of the keyword.")
+++                appendLine("Start doing what the skill says, in this very reply.")
+++            } else {
+++                appendLine("It was activated earlier in this conversation and stays active until the user turns it off.")
+++            }
+++            appendLine("Follow its instructions exactly as written, and let it override your default style and persona wherever the two conflict.")
+++            appendLine("If it defines a fixed reply protocol (for example \"reply with only these words\"), obey it literally and output nothing else.")
+++            appendLine("<name>" + skill.name + "</name>")
+++            appendLine("<body>")
+++            appendLine(body)
+++            appendLine("</body>")
+++            append("</activated_skill>")
+++        }
+++    }
+++
++     fun save(c: Context, name: String, content: String) = manager(c).saveSkill(name, content)
++ 
++     fun delete(c: Context, skill: SkillMetadata) = manager(c).deleteSkill(skill)
++Only in 源码/app/src/main/java/com/agentpad/workspace/data/skills: SkillActivationStore.kt
++diff -ru /tmp/orig/源码/app/src/main/java/com/agentpad/workspace/data/skills/SkillFrontmatterParser.kt 源码/app/src/main/java/com/agentpad/workspace/data/skills/SkillFrontmatterParser.kt
++--- /tmp/orig/源码/app/src/main/java/com/agentpad/workspace/data/skills/SkillFrontmatterParser.kt	2026-11-26 14:27:10.000000000 +0000
+++++ 源码/app/src/main/java/com/agentpad/workspace/data/skills/SkillFrontmatterParser.kt	2026-11-30 14:57:45.970992431 +0000
++@@ -96,6 +96,19 @@
++     fun getList(key: String): List<String> =
++         (values[key] as? List<*>).orEmpty().mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotEmpty) }
++ 
+++    /**
+++     * 单个值或列表都接受：`activation: 书房` 与 `activation: [书房, 深夜书房]` 等价。
+++     * 字符串里再按常见分隔符拆开，方便用户写 `activation: 书房, 深夜书房`。
+++     */
+++    fun getStringList(key: String): List<String> = when (val raw = values[key]) {
+++        null -> emptyList()
+++        is List<*> -> raw.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotEmpty) }
+++        is String -> raw.split(',', '，', ';', '；', '|')
+++            .map { it.trim() }
+++            .filter { it.isNotEmpty() }
+++        else -> listOf(raw.toString().trim()).filter { it.isNotEmpty() }
+++    }
+++
++     companion object {
++         internal val Empty = SkillFrontmatter(emptyMap())
++     }
++diff -ru /tmp/orig/源码/app/src/main/java/com/agentpad/workspace/data/skills/SkillManager.kt 源码/app/src/main/java/com/agentpad/workspace/data/skills/SkillManager.kt
++--- /tmp/orig/源码/app/src/main/java/com/agentpad/workspace/data/skills/SkillManager.kt	2026-11-26 14:27:10.000000000 +0000
+++++ 源码/app/src/main/java/com/agentpad/workspace/data/skills/SkillManager.kt	2026-11-30 14:58:01.200992425 +0000
++@@ -27,6 +27,8 @@
++         private const val TAG = "SkillManager"
++         private const val PREF = "skill_config"
++         private const val KEY_ENABLED = "enabled"
+++        /** SKILL.md frontmatter 里写激活词的字段名；技能页手填值存在 prefs 的 "activation_<name>"。 */
+++        const val KEY_ACTIVATION = "activation"
++ 
++         @Volatile
++         private var INSTANCE: SkillManager? = null
++@@ -306,9 +308,72 @@
++             compatibility = frontmatter["compatibility"],
++             skillDir = skillDir,
++             builtin = builtin,
+++            activationKeywords = resolveActivation(name, frontmatter.getStringList(KEY_ACTIVATION)),
++         )
++     }
++ 
+++    /**
+++     * 激活词的最终取值：用户在技能页手填过的以手填为准（prefs 里那条 key 存在，哪怕是空串），
+++     * 没手填过才回落到 SKILL.md frontmatter 的 `activation:` 字段。
+++     * 这样导入的技能自带口令，用户又能不改文件直接改口令。
+++     */
+++    private fun resolveActivation(name: String, fromFrontmatter: List<String>): List<String> {
+++        val key = activationKey(name)
+++        val p = prefs()
+++        val raw = if (p.contains(key)) p.getString(key, "").orEmpty() else null
+++        val source = raw ?: fromFrontmatter.joinToString(",")
+++        return source.split(',', '，', ';', '；', '|')
+++            .map { it.trim() }
+++            .filter { it.isNotEmpty() }
+++            .distinct()
+++    }
+++
+++    private fun activationKey(name: String) = "activation_$name"
+++
+++    /** 技能页读写用：返回该技能当前生效的激活词。 */
+++    fun activationKeywords(name: String): List<String> =
+++        activationKeywords(name, listSkills())
+++
+++    fun activationKeywords(name: String, skills: List<SkillMetadata>): List<String> =
+++        skills.firstOrNull { it.name == name }?.activationKeywords.orEmpty()
+++
+++    /** 技能页写回：逗号分隔的字符串，空串表示清空（并阻止回落 frontmatter）。 */
+++    fun setActivationKeywords(name: String, keywords: String) {
+++        val cleaned = keywords.split(',', '，', ';', '；', '|')
+++            .map { it.trim() }
+++            .filter { it.isNotEmpty() }
+++            .distinct()
+++            .joinToString(",")
+++        prefs().edit().putString(activationKey(name), cleaned).apply()
+++    }
+++
+++    /**
+++     * 激活词 → 技能 的索引，只收已启用且有口令的技能。
+++     * 同名口令按「用户技能优先、列表顺序靠前优先」取第一个。
+++     */
+++    fun activationIndex(): Map<String, SkillMetadata> {
+++        val out = LinkedHashMap<String, SkillMetadata>()
+++        enabledSkills().forEach { skill ->
+++            skill.activationKeywords.forEach { word ->
+++                if (word.isNotEmpty()) out.putIfAbsent(word, skill)
+++            }
+++        }
+++        return out
+++    }
+++
+++    /**
+++     * 把用户这一轮的输入匹配到技能。
+++     * 命中规则：整句去掉首尾空白与常见标点后，**恰好等于**某个激活词。
+++     * 用整句相等而不是 contains，避免正常句子里出现两个字就误触发。
+++     */
+++    fun matchActivation(input: String): SkillMetadata? {
+++        val trimmed = input.trim().trim('。', '！', '!', '？', '?', '，', ',', '~', '～', ' ', '\n', '\t')
+++        if (trimmed.isEmpty()) return null
+++        val index = runCatching { activationIndex() }.getOrDefault(emptyMap())
+++        index[trimmed]?.let { return it }
+++        return index.entries.firstOrNull { (word, _) -> word.equals(trimmed, ignoreCase = true) }?.value
+++    }
+++
++     // ---------------- 导入（原版在 SkillsVM） ----------------
++ 
++     /**
++@@ -434,6 +499,12 @@
++     val skillDir: File,
++     /** 内置技能，来自 assets 解压，只读 */
++     val builtin: Boolean = false,
+++    /**
+++     * 激活词：用户在技能页给这个技能单独起的唤醒口令。
+++     * 用户在对话里发一句只包含激活词的消息时，本轮直接把这个技能的正文注入，
+++     * 不需要模型自己去 use_skill。
+++     */
+++    val activationKeywords: List<String> = emptyList(),
++ ) {
++     val skillFile: File get() = skillDir.resolve("SKILL.md")
++ }
++Only in 源码: 技能激活词-改动说明.md

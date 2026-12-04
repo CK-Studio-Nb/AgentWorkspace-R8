@@ -1,0 +1,361 @@
+package com.agentpad.workspace
+
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.agentpad.workspace.data.CharacterStore
+import com.agentpad.workspace.ui.*
+
+/**
+ * 角色（Character）列表页。
+ *
+ * 信息架构照参考截图：
+ *   搜索框 → 角色卡列表（名称 + 人设摘要）→ 「我的」分组 → 我的人设
+ *
+ * 与「技能」页的差别（很重要，别混）：
+ *   - 技能是**多选叠加**，靠激活词逐轮注入；
+ *   - 角色是**全局单选**，同一时刻只有一个在演，选中即对所有会话生效。
+ *   所以这里没有开关列表，只有「使用中」标记 + 长按菜单。
+ *
+ * 数据全部走 [CharacterStore]（SharedPreferences 里的 JSON 数组，不引数据库）。
+ */
+class CharactersActivity : ComponentActivity() {
+
+    private var tick by mutableStateOf(0)
+
+    private fun toast(msg: String) =
+        android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        setContent { AgentTheme { Content() } }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 从编辑页/人设页返回后刷新：新角色、改名、切换启用都要立刻反映出来
+        tick++
+    }
+
+    private fun openEdit(id: String?) {
+        startActivity(
+            Intent(this, CharacterEditActivity::class.java)
+                .putExtra(CharacterEditActivity.EXTRA_ID, id.orEmpty())
+        )
+    }
+
+    @Composable
+    private fun Content() {
+        var showPersona by remember { mutableStateOf(false) }
+        if (showPersona) {
+            PersonaPage(onBack = { showPersona = false })
+            return
+        }
+
+        val cards = remember(tick) { CharacterStore.all(this@CharactersActivity) }
+        val activeId = remember(tick) { CharacterStore.activeId(this@CharactersActivity) }
+        val persona = remember(tick) { CharacterStore.persona(this@CharactersActivity) }
+
+        var query by remember { mutableStateOf("") }
+        var menuTarget by remember { mutableStateOf<CharacterStore.CharacterCard?>(null) }
+        var deleteTarget by remember { mutableStateOf<CharacterStore.CharacterCard?>(null) }
+
+        val filtered = if (query.isBlank()) cards else cards.filter { it.matches(query) }
+        val activeName = cards.firstOrNull { it.id == activeId }?.name
+
+        SubPage(
+            title = "角色",
+            subtitle = if (activeName != null) "当前身份：$activeName · 点击卡片编辑"
+            else "让 AI 认识你：你是谁、怎么说话、什么处境",
+            onBack = { finish() },
+            scrollable = false,
+            trailing = {
+                Box(
+                    Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
+                        .background(AColors.Surface)
+                        .clickable { openEdit(null) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Outlined.Add, contentDescription = "新建身份卡",
+                        tint = AColors.Ink, modifier = Modifier.size(21.dp),
+                    )
+                }
+            },
+        ) {
+
+            if (cards.isNotEmpty()) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("搜索名称或标签", fontSize = 13.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(12.dp))
+            }
+
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+
+                if (cards.isEmpty()) {
+                    item {
+                        Spacer(Modifier.height(40.dp))
+                        EmptyState(
+                            Icons.Outlined.Psychology,
+                            "还没有身份卡",
+                            "身份卡 = 让 AI 认识你：我是谁、怎么说话、什么处境、希望它怎么跟我开口。\n" +
+                                "右上角 ＋ 新建一份，或者先在下面设置「我的人设」。",
+                        )
+                    }
+                }
+
+                if (filtered.isEmpty() && cards.isNotEmpty()) {
+                    item {
+                        Spacer(Modifier.height(40.dp))
+                        EmptyState(
+                            Icons.Outlined.Psychology,
+                            "没有匹配的身份卡",
+                            "换个关键词试试，搜索会同时匹配名称、设定和标签。",
+                        )
+                    }
+                }
+
+                items(filtered, key = { it.id }) { c ->
+                    CharacterCardRow(
+                        card = c,
+                        active = c.id == activeId,
+                        onClick = { openEdit(c.id) },
+                        onLongClick = { menuTarget = c },
+                    )
+                }
+
+                item {
+                    Spacer(Modifier.height(18.dp))
+                    SectionLabel("我的")
+                }
+
+                item {
+                    AgentCard(padding = 14.dp, onClick = { showPersona = true }) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconBox(Icons.Outlined.PersonOutline, AColors.Teal)
+                            Column(Modifier.weight(1f).padding(start = 13.dp)) {
+                                Text(
+                                    "我的人设", fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold, color = AColors.Ink,
+                                )
+                                Text(
+                                    if (persona.name.isBlank() && persona.description.isBlank())
+                                        "设置 AI 如何称呼你，以及它该了解你的哪些事"
+                                    else
+                                        "当前：${persona.name.ifBlank { "未命名" }} · 点击修改",
+                                    fontSize = 12.sp, color = AColors.Muted,
+                                    modifier = Modifier.padding(top = 4.dp), lineHeight = 16.sp,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                item { Spacer(Modifier.height(24.dp)) }
+            }
+        }
+
+        // 长按卡片：启用 / 停用 / 删除
+        menuTarget?.let { c ->
+            val isActive = c.id == activeId
+            AlertDialog(
+                onDismissRequest = { menuTarget = null },
+                title = { Text(c.name, fontWeight = FontWeight.Bold) },
+                text = {
+                    Column {
+                        Text("选择要执行的操作。", fontSize = 13.sp, color = AColors.Muted)
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            if (isActive) "停用这份身份（不再注入）" else "设为当前身份（立即对所有对话生效）",
+                            fontSize = 14.sp, color = AColors.Accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    if (isActive) {
+                                        CharacterStore.setActive(this@CharactersActivity, "")
+                                        toast("已停用角色")
+                                    } else {
+                                        CharacterStore.setActive(this@CharactersActivity, c.id)
+                                        toast("已启用「${c.name}」")
+                                    }
+                                    menuTarget = null
+                                    tick++
+                                }
+                                .padding(vertical = 10.dp),
+                        )
+                        Text(
+                            "编辑",
+                            fontSize = 14.sp, color = AColors.Ink,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    menuTarget = null
+                                    openEdit(c.id)
+                                }
+                                .padding(vertical = 10.dp),
+                        )
+                        Text(
+                            "删除这份身份卡",
+                            fontSize = 14.sp, color = AColors.Danger,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    menuTarget = null
+                                    deleteTarget = c
+                                }
+                                .padding(vertical = 10.dp),
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton({ menuTarget = null }) { Text("取消") }
+                },
+            )
+        }
+
+        deleteTarget?.let { c ->
+            AlertDialog(
+                onDismissRequest = { deleteTarget = null },
+                title = { Text("删除角色？", fontWeight = FontWeight.Bold) },
+                text = { Text("确定删除「${c.name}」？角色卡会整张移除，无法恢复。", fontSize = 14.sp) },
+                confirmButton = {
+                    TextButton({
+                        CharacterStore.delete(this@CharactersActivity, c.id)
+                        deleteTarget = null
+                        toast("已删除")
+                        tick++
+                    }) { Text("删除", color = AColors.Danger) }
+                },
+                dismissButton = { TextButton({ deleteTarget = null }) { Text("取消") } },
+            )
+        }
+    }
+
+    /** 「我的人设」编辑页（走同一个 Activity 的子页面，不额外开 Activity）。 */
+    @Composable
+    private fun PersonaPage(onBack: () -> Unit) {
+        val saved = remember { CharacterStore.persona(this@CharactersActivity) }
+        var name by remember { mutableStateOf(saved.name) }
+        var desc by remember { mutableStateOf(saved.description) }
+
+        SubPage(
+            title = "我的人设",
+            subtitle = "AI 如何称呼你，以及它该了解你的哪些事",
+            onBack = onBack,
+        ) {
+            SectionLabel("称呼")
+            AgentCard {
+                AgentTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    placeholder = "例如：老板 / 阿岚 / 旅人",
+                    singleLine = true,
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
+            SectionLabel("身份与设定")
+            AgentCard {
+                AgentTextField(
+                    value = desc,
+                    onValueChange = { desc = it },
+                    placeholder = "我是谁、什么背景、希望 AI 怎么对待我……",
+                    singleLine = false,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp),
+                )
+            }
+
+            Spacer(Modifier.height(18.dp))
+            PrimaryButton("保存", Modifier.fillMaxWidth()) {
+                CharacterStore.setPersona(
+                    this@CharactersActivity,
+                    CharacterStore.Persona(name.trim(), desc.trim()),
+                )
+                toast("已保存")
+                // ⚠ 必须 tick++：人设卡片用的是 remember(tick) 缓存，
+                // 不清缓存的话返回列表后「当前：xxx」还是保存前的旧值。
+                tick++
+                onBack()
+            }
+            Spacer(Modifier.height(10.dp))
+            SecondaryButton("取消", Modifier.fillMaxWidth(), onClick = onBack)
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+}
+
+/** 单张身份卡：图标 + 名称（当前使用标记）+ 我的设定摘要。 */
+@Composable
+private fun CharacterCardRow(
+    card: CharacterStore.CharacterCard,
+    active: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    AgentCard(
+        padding = 14.dp,
+        onClick = onClick,
+        onLongClick = onLongClick,
+    ) {
+        Row(verticalAlignment = Alignment.Top) {
+            IconBox(Icons.Outlined.Psychology, AColors.Violet)
+            Column(Modifier.weight(1f).padding(start = 13.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        card.name, fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold, color = AColors.Ink,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (active) {
+                        Spacer(Modifier.width(8.dp))
+                        Tag("当前", AColors.Success, AColors.SuccessSoft)
+                    }
+                }
+                val brief = card.brief()
+                if (brief.isNotBlank()) {
+                    Text(
+                        brief, fontSize = 12.sp, color = AColors.Muted,
+                        modifier = Modifier.padding(top = 4.dp), lineHeight = 17.sp,
+                        maxLines = 3, overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    Text(
+                        "还没填设定 · 点击补充", fontSize = 12.sp, color = AColors.Faint,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+            }
+        }
+    }
+}
