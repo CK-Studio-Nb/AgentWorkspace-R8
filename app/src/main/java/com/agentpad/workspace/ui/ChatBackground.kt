@@ -106,8 +106,9 @@ fun ChatBackgroundLayer(
                 if (lowEnd) {
                     // 降级为「静态首帧」：抽一帧就释放解码器，
                     // 弹窗/滚动/键盘弹出都不再有解码线程参与合成。
+                    // Image() 要的是 ImageBitmap，不是 android.graphics.Bitmap，必须转一次。
                     val frame = remember(config.videoPath) {
-                        PerfPolicy.firstFrame(config.videoPath)
+                        PerfPolicy.firstFrame(config.videoPath)?.asImageBitmap()
                     }
                     if (frame != null) {
                         Image(

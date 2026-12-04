@@ -374,7 +374,11 @@ fun SidebarHost(
     // 低端机：去掉 scale 变化，只保留位移。
     // graphicsLayer 的 scale 会让整块 290dp 面板每帧重新栅格化，
     // 叠在全屏 scrim 的 alpha 动画上，正是「点开侧栏/弹窗卡一下」的来源之一。
-    val lowEnd = remember { PerfPolicy.isLowEnd(androidx.compose.ui.platform.LocalContext.current) }
+    //
+    // ⚠ LocalContext.current 必须在 Composable 上下文里读，不能写进 remember{} 的 lambda
+    //   （lambda 不是 @Composable，会报 "Composable invocations can only happen from ..."）。
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val lowEnd = remember(ctx) { PerfPolicy.isLowEnd(ctx) }
     val panelScale = if (lowEnd) 1f else 0.88f + 0.12f * p
     val panelAlpha = p.coerceIn(0f, 1f)
 
