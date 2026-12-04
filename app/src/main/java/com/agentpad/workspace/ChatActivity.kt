@@ -3529,20 +3529,36 @@ private fun streamedToolLineStats(name: String, rawArguments: String): Pair<Int,
             val lastUser = fullHistory.lastOrNull { it.role == "user" }?.content.orEmpty()
             com.agentpad.workspace.data.SkillStore.activationPrompt(this@ChatActivity, session.id, lastUser)
         }.getOrDefault("").let { if (it.isBlank()) "" else "\n\n$it" }
+        // 技能自动路由（意图驱动）：不需要唤醒词，也不需要模型自觉调 use_skill。
+        // App 侧按本轮输入给已启用技能打分，命中的直接把 SKILL.md 正文推进系统提示。
+        // ⚠ 与 activationPrompt 不同，SkillAutoRouter 是**纯函数**（只读 prefs + 只读文件），
+        //    conversationJson() 被反复调用（token 估算 / 自动压缩 / 重生成）不会消费任何状态。
+        //    excludeNames 传本会话已口令激活的那个，避免同一个技能被注入两遍。
+        val autoCue = runCatching {
+            val lastUser = fullHistory.lastOrNull { it.role == "user" }?.content.orEmpty()
+            val activeName = com.agentpad.workspace.data.skills.SkillActivationStore
+                .active(this@ChatActivity, session.id)
+            val skip = if (activeName.isNullOrBlank()) emptySet() else setOf(activeName)
+            com.agentpad.workspace.data.skills.SkillAutoRouter
+                .autoPrompt(this@ChatActivity, lastUser, skip)
+        }.getOrDefault("").let { if (it.isBlank()) "" else "\n\n$it" }
+        // 顺序：自定义提示词 → 身份卡 → 记忆 → 口令激活 → 自动路由。
+        // 技能压在人格/文风之上（SKILL.md 明确要求覆盖默认人格），口令优先于自动匹配。
+        val sysFinal = sysAll + activationCue + autoCue
         // Project mode (APK session): append the project-specific discipline —
         // this session is dedicated to APK/toolchain build work.
         if (session.mode == "apk") {
-            put(JSONObject().put("role", "system").put("content", sysAll + activationCue + "\n" + ToolProtocol.projectModePrompt()))
+            put(JSONObject().put("role", "system").put("content", sysFinal + "\n" + ToolProtocol.projectModePrompt()))
         } else if (session.mode == "web") {
-            put(JSONObject().put("role", "system").put("content", sysAll + activationCue + "\n" + ToolProtocol.webModePrompt()))
+            put(JSONObject().put("role", "system").put("content", sysFinal + "\n" + ToolProtocol.webModePrompt()))
         } else if (session.mode == "video") {
-            put(JSONObject().put("role", "system").put("content", sysAll + activationCue + "\n" + ToolProtocol.videoModePrompt()))
+            put(JSONObject().put("role", "system").put("content", sysFinal + "\n" + ToolProtocol.videoModePrompt()))
         } else if (session.mode == "kt") {
-            put(JSONObject().put("role", "system").put("content", sysAll + activationCue + "\n" + ToolProtocol.ktModePrompt()))
+            put(JSONObject().put("role", "system").put("content", sysFinal + "\n" + ToolProtocol.ktModePrompt()))
         } else if (session.mode == "reverse") {
-            put(JSONObject().put("role", "system").put("content", sysAll + activationCue + "\n" + ToolProtocol.reverseModePrompt()))
+            put(JSONObject().put("role", "system").put("content", sysFinal + "\n" + ToolProtocol.reverseModePrompt()))
         } else {
-            put(JSONObject().put("role", "system").put("content", sysAll + activationCue))
+            put(JSONObject().put("role", "system").put("content", sysFinal))
         }
         // Request-time summary sits after system instructions and before the
         // retained raw tail. Clearing the config restores the full raw history.

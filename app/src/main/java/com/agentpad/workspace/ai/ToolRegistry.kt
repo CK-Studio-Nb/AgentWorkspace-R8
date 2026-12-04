@@ -191,6 +191,7 @@ projectDir = projectDir,
             appendLine("You have access to the following skills. **A skill is usable with no wake word at all** — whenever the user's request matches a skill's `<description>`, you MUST call `use_skill` with that skill's exact `<name>` first, then follow the returned instructions. Never answer that a skill is unavailable, or skip it, merely because it has no `<activation>` entry.")
             appendLine("`<activation>` is only an optional shortcut, not a precondition: if the user's message is exactly one of those words, the skill is ALREADY loaded this turn — its full body is injected into this system prompt — so do NOT call `use_skill` again for it; re-read the injected `<activated_skill>` block and act on it immediately. Skills without `<activation>` are used through `use_skill` exactly like the others.")
             appendLine("`<source>builtin</source>` marks skills shipped inside the app (read-only); `<source>user</source>` marks skills the user imported or created. Decide whether to use them the same way.")
+            appendLine("Before every turn the app itself may inject an `<auto_skill_router>` block: skills it matched against the user's current message. If that block is present, those skills are ALREADY loaded for this turn — follow them immediately and do NOT call `use_skill` for them again.")
             appendLine("<available_skills>")
             if (available.isEmpty()) {
                 appendLine("  <!-- no skills enabled -->")

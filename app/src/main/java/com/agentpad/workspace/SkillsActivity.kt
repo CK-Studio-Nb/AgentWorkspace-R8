@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.agentpad.workspace.data.SkillStore
 import com.agentpad.workspace.data.skills.InvalidSkillDir
+import com.agentpad.workspace.data.skills.SkillAutoRouter
 import com.agentpad.workspace.data.skills.SkillFrontmatterParser
 import com.agentpad.workspace.data.skills.SkillMetadata
 import com.agentpad.workspace.data.skills.SkillValidationException
@@ -102,19 +103,23 @@ class SkillsActivity : ComponentActivity() {
         var showAdd by remember { mutableStateOf(false) }
         var showGithub by remember { mutableStateOf(false) }
         var activationTarget by remember { mutableStateOf<SkillMetadata?>(null) }
+        // 自动匹配总开关：默认开。关掉后只能靠唤醒词或模型主动 use_skill。
+        var autoRoute by remember { mutableStateOf(SkillAutoRouter.isEnabled(this@SkillsActivity)) }
 
         val filtered = if (query.isBlank()) skills else skills.filter {
             it.name.contains(query, true) || it.description.contains(query, true)
         }
         // 分组：内置（随 App 打包，只读）与后天添加（用户导入/自己做的），
         // 混在一列里会分不清哪些是自带的、哪些是自己加的。
+        val builtinCount = skills.count { it.builtin }
+        val customCount = skills.size - builtinCount
         val builtinFiltered = filtered.filter { it.builtin }
         val customFiltered = filtered.filter { !it.builtin }
         val enabledCount = skills.count { SkillStore.isEnabled(this@SkillsActivity, it.name) }
 
         SubPage(
             "技能",
-            "SKILL.md 操作手册 · 已启用 $enabledCount / 共 ${skills.size} 个",
+            "内置 $builtinCount · 我的 $customCount · 已启用 $enabledCount / 共 ${skills.size} 个",
             onBack = { finish() }, scrollable = false,
         ) {
 
@@ -132,6 +137,42 @@ class SkillsActivity : ComponentActivity() {
                     )
                 }
                 EntryChip("从 GitHub 导入", Icons.Outlined.Description) { showGithub = true }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            // 自动匹配：技能「导入即生效」的总开关。
+            // 关掉后不再做本地意图匹配，只能靠唤醒词或模型主动 use_skill。
+            AgentCard(padding = 12.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "自动匹配",
+                            fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = AColors.Ink,
+                        )
+                        Text(
+                            if (autoRoute) {
+                                "导入即生效：按你这轮的话自动加载相关技能，不用喊唤醒词"
+                            } else {
+                                "已关闭：只有喊唤醒词、或模型主动调用时才会用技能"
+                            },
+                            fontSize = 11.sp, color = AColors.Muted,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    Switch(
+                        checked = autoRoute,
+                        onCheckedChange = { v ->
+                            autoRoute = v
+                            SkillAutoRouter.setEnabled(this@SkillsActivity, v)
+                            toast(if (v) "自动匹配已开启" else "自动匹配已关闭")
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = AColors.Accent,
+                        ),
+                    )
+                }
             }
 
             Spacer(Modifier.height(12.dp))
@@ -342,10 +383,6 @@ private fun SkillCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(s.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
                         color = AColors.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (s.builtin) {
-                        Text("内置", fontSize = 10.sp, color = AColors.Muted,
-                            modifier = Modifier.padding(start = 6.dp))
-                    }
                 }
                 Text(s.description, fontSize = 12.sp, color = AColors.InkSoft,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
