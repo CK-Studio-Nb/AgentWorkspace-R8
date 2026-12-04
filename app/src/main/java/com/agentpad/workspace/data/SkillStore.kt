@@ -68,7 +68,7 @@ object SkillStore {
             appendLine("<activated_skill>")
             appendLine("Skill `" + skill.name + "` is currently in force for this conversation.")
             if (justActivated) {
-                appendLine("The user's message was its activation keyword, so the skill is switched on from this turn.")
+                appendLine("The user's message was its wake word (or the skill's own name), so the skill is switched on from this turn.")
                 appendLine("The activation exchange is already handled: do NOT reply with only an acknowledgement of the keyword.")
                 appendLine("Start doing what the skill says, in this very reply.")
             } else {

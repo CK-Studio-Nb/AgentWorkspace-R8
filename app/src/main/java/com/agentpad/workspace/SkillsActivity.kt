@@ -106,6 +106,10 @@ class SkillsActivity : ComponentActivity() {
         val filtered = if (query.isBlank()) skills else skills.filter {
             it.name.contains(query, true) || it.description.contains(query, true)
         }
+        // 分组：内置（随 App 打包，只读）与后天添加（用户导入/自己做的），
+        // 混在一列里会分不清哪些是自带的、哪些是自己加的。
+        val builtinFiltered = filtered.filter { it.builtin }
+        val customFiltered = filtered.filter { !it.builtin }
         val enabledCount = skills.count { SkillStore.isEnabled(this@SkillsActivity, it.name) }
 
         SubPage(
@@ -156,18 +160,54 @@ class SkillsActivity : ComponentActivity() {
             }
 
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(filtered, key = { it.skillDir.absolutePath }) { s ->
-                    SkillCard(
-                        s = s,
-                        enabled = SkillStore.isEnabled(this@SkillsActivity, s.name),
-                        onOpen = { detail = s },
-                        onDelete = { deleteTarget = s },
-                        onToggle = { v ->
-                            SkillStore.setEnabled(this@SkillsActivity, s.name, v)
-                            tick++
-                        },
-                        onEditActivation = { activationTarget = s },
-                    )
+                // ---- 第一组：内置技能 ----
+                if (builtinFiltered.isNotEmpty()) {
+                    item(key = "header_builtin") {
+                        SectionLabel("内置技能 · ${builtinFiltered.size}") {
+                            Text("随 App 自带", fontSize = 11.sp, color = AColors.Muted)
+                        }
+                    }
+                    items(builtinFiltered, key = { "builtin:" + it.skillDir.absolutePath }) { s ->
+                        SkillCard(
+                            s = s,
+                            enabled = SkillStore.isEnabled(this@SkillsActivity, s.name),
+                            onOpen = { detail = s },
+                            onDelete = { deleteTarget = s },
+                            onToggle = { v ->
+                                SkillStore.setEnabled(this@SkillsActivity, s.name, v)
+                                tick++
+                            },
+                            onEditActivation = { activationTarget = s },
+                        )
+                    }
+                }
+                // ---- 第二组：后天添加 ----
+                if (customFiltered.isNotEmpty()) {
+                    item(key = "header_custom") {
+                        SectionLabel("我的技能 · ${customFiltered.size}") {
+                            Text("导入 / 自建", fontSize = 11.sp, color = AColors.Muted)
+                        }
+                    }
+                    items(customFiltered, key = { "custom:" + it.skillDir.absolutePath }) { s ->
+                        SkillCard(
+                            s = s,
+                            enabled = SkillStore.isEnabled(this@SkillsActivity, s.name),
+                            onOpen = { detail = s },
+                            onDelete = { deleteTarget = s },
+                            onToggle = { v ->
+                                SkillStore.setEnabled(this@SkillsActivity, s.name, v)
+                                tick++
+                            },
+                            onEditActivation = { activationTarget = s },
+                        )
+                    }
+                }
+                if (builtinFiltered.isEmpty() && customFiltered.isEmpty()) {
+                    item(key = "no_search_result") {
+                        Box(Modifier.fillMaxWidth().padding(top = 32.dp), contentAlignment = Alignment.Center) {
+                            Text("没有匹配「$query」的技能", fontSize = 13.sp, color = AColors.Muted)
+                        }
+                    }
                 }
                 if (invalid.isNotEmpty()) {
                     item { SectionLabel("无法识别的目录（${invalid.size}）") }
@@ -315,7 +355,7 @@ private fun SkillCard(
                     modifier = Modifier.padding(top = 5.dp).clickable { onEditActivation() },
                 ) {
                     if (s.activationKeywords.isEmpty()) {
-                        Text("设置激活词", fontSize = 11.sp, color = AColors.Accent,
+                        Text("唤醒词（可选）· 不设也能用", fontSize = 11.sp, color = AColors.Accent,
                             fontWeight = FontWeight.Medium)
                     } else {
                         Text("激活词", fontSize = 11.sp, color = AColors.Muted)
@@ -374,7 +414,8 @@ private fun ActivationDialog(
         text = {
             Column {
                 Text(
-                    "对话里单独发这个词，这个会话就进入该技能模式，之后每一轮都自动带上下文。",
+                    "不填也完全能用：模型会根据上面的技能描述，在你提到相关任务时自动调用它。" +
+                        "填了只是多一个快捷方式 —— 对话里单独发这个词，这个会话立刻进入该技能模式。",
                     fontSize = 12.sp, color = AColors.Muted,
                 )
                 Spacer(Modifier.height(4.dp))
@@ -393,7 +434,8 @@ private fun ActivationDialog(
                 Spacer(Modifier.height(8.dp))
                 when {
                     preview.isEmpty() -> Text(
-                        "留空就是不设激活词，只能靠 AI 自己判断要不要调用这个技能。",
+                        "留空 = 不设唤醒词。这个技能照样能用（模型按描述自动调用），" +
+                            "而且发技能名「$skillName」也能直接唤醒它。",
                         fontSize = 11.sp, color = AColors.Muted,
                     )
                     else -> Text(

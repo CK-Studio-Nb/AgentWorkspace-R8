@@ -27,6 +27,7 @@ class SkillManager private constructor(private val context: Context) {
         private const val TAG = "SkillManager"
         private const val PREF = "skill_config"
         private const val KEY_ENABLED = "enabled"
+    private const val KEY_DISABLED = "disabled"
         /** SKILL.md frontmatter 里写激活词的字段名；技能页手填值存在 prefs 的 "activation_<name>"。 */
         const val KEY_ACTIVATION = "activation"
 
@@ -54,9 +55,23 @@ class SkillManager private constructor(private val context: Context) {
 
     fun setEnabled(name: String, enabled: Boolean) {
         val cur = enabledNames().toMutableSet()
-        if (enabled) cur.add(name) else cur.remove(name)
-        prefs().edit().putStringSet(KEY_ENABLED, cur).apply()
+        val off = disabledNames().toMutableSet()
+        if (enabled) {
+            cur.add(name)
+            off.remove(name)
+        } else {
+            cur.remove(name)
+            // 记下「用户亲手关的」，否则内置技能每次启动都会被自动补启，关不掉
+            off.add(name)
+        }
+        prefs().edit()
+            .putStringSet(KEY_ENABLED, cur)
+            .putStringSet(KEY_DISABLED, off)
+            .apply()
     }
+
+    /** 用户显式关闭过的技能名：内置技能自动补启时跳过这些，尊重用户选择。 */
+    fun disabledNames(): Set<String> = prefs().getStringSet(KEY_DISABLED, null)?.toSet() ?: emptySet()
 
     /** 启用的技能列表：AI 的 use_skill 工具只暴露这些。 */
     fun enabledSkills(): List<SkillMetadata> {
@@ -70,16 +85,21 @@ class SkillManager private constructor(private val context: Context) {
     }
 
     /**
-     * 内置技能默认启用：仅当 prefs 里「从未写过 enabled 集合」时执行一次，
-     * 把当前所有内置技能名写入 enabled。用户手动启停过（集合已存在）则不再干预，
-     * 保留用户的选择语义。
+     * 内置技能默认启用，并且**每次补齐**：
+     *   1. 首次运行（prefs 里还没有 enabled 集合）→ 全部内置技能写入 enabled；
+     *   2. 升级后新增了内置技能 → 只补启那些「没启用且没被用户亲手关过」的，老技能状态不动。
+     *
+     * 原实现只在「从未写过 enabled 集合」时执行一次，结果是升级新增的内置技能
+     * 永远处于未启用状态，用户以为「必须设激活词才能用」，实际是这个技能压根没开。
      */
     private fun ensureBuiltinSkillsEnabledByDefault(skills: List<SkillMetadata>) {
-        if (prefs().contains(KEY_ENABLED)) return
         val builtinNames = skills.filter { it.builtin }.map { it.name }
         if (builtinNames.isEmpty()) return
+        val off = disabledNames()
+        val missing = builtinNames.filter { !isEnabled(it) && it !in off }
+        if (missing.isEmpty()) return
         val names = enabledNames().toMutableSet()
-        names.addAll(builtinNames)
+        names.addAll(missing)
         prefs().edit().putStringSet(KEY_ENABLED, names).apply()
     }
 
@@ -354,7 +374,11 @@ class SkillManager private constructor(private val context: Context) {
     fun activationIndex(): Map<String, SkillMetadata> {
         val out = LinkedHashMap<String, SkillMetadata>()
         enabledSkills().forEach { skill ->
-            skill.activationKeywords.forEach { word ->
+            // 没设激活词的技能也必须能被叫起来：用技能名兜底。
+            // 这样「不设激活词 = 这个技能用不了」不再成立 —— 用户在对话里直接发技能名即可唤醒，
+            // 模型侧也仍然可以按 description 主动调 use_skill（哪怕一次口令都没发过）。
+            val words = skill.activationKeywords.takeIf { it.isNotEmpty() } ?: listOf(skill.name)
+            words.forEach { word ->
                 if (word.isNotEmpty()) out.putIfAbsent(word, skill)
             }
         }

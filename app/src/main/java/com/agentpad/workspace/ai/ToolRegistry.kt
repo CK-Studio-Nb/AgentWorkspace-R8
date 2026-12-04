@@ -188,8 +188,9 @@ projectDir = projectDir,
 
         val systemPrompt = buildString {
             appendLine("**Skills**")
-            appendLine("You have access to the following skills. Use the `use_skill` tool to load a skill's instructions when the user's request matches.")
-            appendLine("A skill may declare wake words as `<activation>`. When the user's message is exactly one of them, that skill is ALREADY loaded for this turn — its full body is injected into this system prompt, so do NOT call `use_skill` again for it. Re-read the injected `<activated_skill>` block and act on it immediately.")
+            appendLine("You have access to the following skills. **A skill is usable with no wake word at all** — whenever the user's request matches a skill's `<description>`, you MUST call `use_skill` with that skill's exact `<name>` first, then follow the returned instructions. Never answer that a skill is unavailable, or skip it, merely because it has no `<activation>` entry.")
+            appendLine("`<activation>` is only an optional shortcut, not a precondition: if the user's message is exactly one of those words, the skill is ALREADY loaded this turn — its full body is injected into this system prompt — so do NOT call `use_skill` again for it; re-read the injected `<activated_skill>` block and act on it immediately. Skills without `<activation>` are used through `use_skill` exactly like the others.")
+            appendLine("`<source>builtin</source>` marks skills shipped inside the app (read-only); `<source>user</source>` marks skills the user imported or created. Decide whether to use them the same way.")
             appendLine("<available_skills>")
             if (available.isEmpty()) {
                 appendLine("  <!-- no skills enabled -->")
@@ -199,6 +200,8 @@ projectDir = projectDir,
                 // 技能可能来自第三方导入，转义并限长，防止 name/description 闭合标签注入任意系统提示
                 appendLine("    <name>${skill.name.escapeXml()}</name>")
                 appendLine("    <description>${skill.description.take(MAX_SKILL_DESCRIPTION_LENGTH).escapeXml()}</description>")
+                // 让模型知道这个技能是 App 自带还是用户后天添加（与设置页分组一致）
+                appendLine("    <source>${if (skill.builtin) "builtin" else "user"}</source>")
                 if (skill.activationKeywords.isNotEmpty()) {
                     // 激活词由用户自定：整句等于其中任一值时，本轮已由 App 直接把正文注入系统提示，
                     // 这里列出来是为了让模型在用户提到口令时也能认出对应的技能。
