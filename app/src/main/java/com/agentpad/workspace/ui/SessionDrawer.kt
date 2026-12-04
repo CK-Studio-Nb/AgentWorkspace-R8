@@ -5,14 +5,20 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -105,7 +111,13 @@ fun SessionDrawerContent(currentId: String, onOpen: (ChatStore.Session) -> Unit,
             }
         }, footer = {
             HorizontalDivider(color = AColors.LineSoft)
-            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceAround) {
+            // 四个入口改成等宽胶囊按钮：有底色、有圆角、按下缩放，
+            // 不再是四个飘在白底上的图标（之前 press 了也没反馈，看着就是"散装"）。
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 DrawerFooterAction(Icons.Outlined.FolderOpen, "文件") { utility("WORKSPACE") }
                 DrawerFooterAction(Icons.Outlined.Forum, "论坛") { utility("FORUM") }
                 DrawerFooterAction(Icons.Outlined.GridView, "相册") {
@@ -353,11 +365,36 @@ fun SessionNewDialog(visible: Boolean, onDismiss: () -> Unit, onLaunch: (mode: S
 }
 
 @Composable
-private fun DrawerFooterAction(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, onClick: () -> Unit) {
-    Column(Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).clickable(onClick = onClick)
-        .padding(horizontal = 10.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(icon, title, tint = AColors.InkSoft, modifier = Modifier.size(22.dp))
-        Text(title, color = AColors.Muted, fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp))
+private fun RowScope.DrawerFooterAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = spring(dampingRatio = 1f, stiffness = 320f),
+        label = "footerScale",
+    )
+    Column(
+        Modifier
+            .weight(1f)
+            .scale(scale)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (pressed) AColors.AccentSoft else AColors.SurfaceAlt)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(vertical = 9.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, title, tint = AColors.Accent, modifier = Modifier.size(19.dp))
+        Text(
+            title,
+            color = AColors.InkSoft,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(top = 5.dp),
+        )
     }
 }
 

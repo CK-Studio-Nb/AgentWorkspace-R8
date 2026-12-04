@@ -17,6 +17,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -107,6 +109,8 @@ class SkillsActivity : ComponentActivity() {
         // 自动匹配总开关：默认开。关掉后只能靠唤醒词或模型主动 use_skill。
         var autoRoute by remember { mutableStateOf(SkillAutoRouter.isEnabled(this@SkillsActivity)) }
         var showDiag by remember { mutableStateOf(false) }
+        // 内置技能默认收起：只显示前 3 个，左下角「展开」看全部
+        var builtinExpanded by remember { mutableStateOf(false) }
 
         val filtered = if (query.isBlank()) skills else skills.filter {
             it.name.contains(query, true) || it.description.contains(query, true)
@@ -204,14 +208,16 @@ class SkillsActivity : ComponentActivity() {
             }
 
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                // ---- 第一组：内置技能 ----
+                // ---- 第一组：内置技能（默认只露 3 个，左下角展开）----
                 if (builtinFiltered.isNotEmpty()) {
                     item(key = "header_builtin") {
                         SectionLabel("内置技能 · ${builtinFiltered.size}") {
                             Text("随 App 自带", fontSize = 11.sp, color = AColors.Muted)
                         }
                     }
-                    items(builtinFiltered, key = { "builtin:" + it.skillDir.absolutePath }) { s ->
+                    val builtinVisible =
+                        if (builtinExpanded) builtinFiltered else builtinFiltered.take(3)
+                    items(builtinVisible, key = { "builtin:" + it.skillDir.absolutePath }) { s ->
                         SkillCard(
                             s = s,
                             enabled = SkillStore.isEnabled(this@SkillsActivity, s.name),
@@ -224,6 +230,39 @@ class SkillsActivity : ComponentActivity() {
                             },
                             onEditActivation = { activationTarget = s },
                         )
+                    }
+                    // 展开 / 收起：左对齐贴在第 3 个卡片下方
+                    if (builtinFiltered.size > 3) {
+                        item(key = "builtin_expand") {
+                            Row(
+                                Modifier.fillMaxWidth().padding(top = 0.dp),
+                                horizontalArrangement = Arrangement.Start,
+                            ) {
+                                Row(
+                                    Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(AColors.Accent.copy(alpha = .10f))
+                                        .clickable { builtinExpanded = !builtinExpanded }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        if (builtinExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                        contentDescription = null,
+                                        tint = AColors.Accent,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        if (builtinExpanded) "收起内置技能"
+                                        else "展开其余 ${builtinFiltered.size - 3} 个内置技能",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = AColors.Accent,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 // ---- 第二组：后天添加 ----

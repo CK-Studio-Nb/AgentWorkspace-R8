@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -23,6 +24,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -94,17 +96,17 @@ class CharactersActivity : ComponentActivity() {
             onBack = { finish() },
             scrollable = false,
             trailing = {
-                Box(
-                    Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
-                        .background(AColors.Surface)
-                        .clickable { openEdit(null) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Outlined.Add, contentDescription = "新建身份卡",
-                        tint = AColors.Ink, modifier = Modifier.size(21.dp),
-                    )
-                }
+                // 与「自定义提示词」页一致：用文字按钮，比白底白圆角图标块显眼得多
+                Text(
+                    "新建",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AColors.Accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { openEdit(null) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
             },
         ) {
 
@@ -119,7 +121,16 @@ class CharactersActivity : ComponentActivity() {
                 Spacer(Modifier.height(12.dp))
             }
 
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.Top) {
+
+                // 与「自定义提示词」页一致：先给一个分区标题，列表不再赤裸裸地顶在搜索框下
+                if (filtered.isNotEmpty()) {
+                    item(key = "char_section") {
+                        SectionLabel("身份卡 · ${filtered.size}") {
+                            Text("点击卡片编辑", fontSize = 11.sp, color = AColors.Faint)
+                        }
+                    }
+                }
 
                 if (cards.isEmpty()) {
                     item {
@@ -324,11 +335,24 @@ private fun CharacterCardRow(
 ) {
     AgentCard(
         padding = 14.dp,
+        modifier = Modifier.padding(bottom = ADimens.GapCard),
         onClick = onClick,
         onLongClick = onLongClick,
     ) {
         Row(verticalAlignment = Alignment.Top) {
-            IconBox(Icons.Outlined.Psychology, AColors.Violet)
+            // 圆形首字头像：比所有卡片都挂同一个 icon 更像"一个角色"
+            Box(
+                Modifier.size(42.dp).clip(CircleShape)
+                    .background(AColors.Violet.copy(alpha = .14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    card.name.trim().take(1).ifBlank { "?" },
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = AColors.Violet,
+                )
+            }
             Column(Modifier.weight(1f).padding(start = 13.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
