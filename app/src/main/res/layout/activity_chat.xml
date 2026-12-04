@@ -61,13 +61,18 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_gravity="top" />
-        </FrameLayout>
 
-        <!-- Composer is Compose-owned (growing field, chips, send/stop morph). -->
-        <androidx.compose.ui.platform.ComposeView
-            android:id="@+id/compose_composer"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content" />
+            <!-- Composer 改为「悬浮」：放进 FrameLayout 并贴底。
+                 之前它在 LinearLayout 里独占一行，列表被压在它上方，
+                 内容永远透不到输入框下面；现在列表铺满到底，输入框浮在内容之上，
+                 底部留 6dp 间隙，滚到底时能轻微看到文字从下方经过。 -->
+            <androidx.compose.ui.platform.ComposeView
+                android:id="@+id/compose_composer"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom"
+                android:layout_marginBottom="6dp" />
+        </FrameLayout>
 
         <!-- Hidden text buffer: send()/attachments still read the EditText, and its
              watcher mirrors the text into the Compose composer. INVISIBLE (not GONE)

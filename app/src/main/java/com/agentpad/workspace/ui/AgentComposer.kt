@@ -100,6 +100,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
@@ -132,6 +133,14 @@ fun AgentComposer(
     modifier: Modifier = Modifier,
     floatingMode: Boolean = false,
     clearFocusSignal: Int = 0,
+    /**
+     * 输入框与屏幕底边之间的额外间距。
+     *
+     * 悬浮布局下这个值决定「浮起来多少」：越大，输入框离底边越远，
+     * 下方露出的聊天内容越多。默认 8dp 是原分区布局留下的值；
+     * 悬浮状态由 ChatActivity 传更大的值。
+     */
+    bottomGap: Dp = 8.dp,
 ) {
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
@@ -218,8 +227,8 @@ fun AgentComposer(
         Column(
             modifier = Modifier
                 .then(if (floatingMode) Modifier else Modifier.imePadding().navigationBarsPadding())
-                .padding(horizontal = 8.dp)
-                .padding(bottom = 8.dp),
+                .padding(horizontal = 10.dp)
+                .padding(bottom = bottomGap),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val containerShape = RoundedCornerShape(24.dp)
@@ -229,6 +238,8 @@ fun AgentComposer(
                     .clip(containerShape),
                 shape = containerShape,
                 tonalElevation = 0.dp,
+                // 悬浮感：挪到列表之上以后必须给阴影，否则和内容糊在一起。
+                shadowElevation = 10.dp,
                 border = BorderStroke(1.dp, AColors.Line.copy(alpha = 0.5f)),
                 color = AColors.Surface,
             ) {

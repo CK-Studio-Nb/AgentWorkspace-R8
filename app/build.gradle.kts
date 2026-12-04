@@ -53,8 +53,8 @@ val versionCodeOverride = (project.findProperty("app.versionCode") as String?)?.
 val versionNameOverride = project.findProperty("app.versionName") as String?
 
 /** 当前发布版本。改这里 = 发新版。 */
-val APP_VERSION_CODE = 7
-val APP_VERSION_NAME = "CK Studio.0.0.7"
+val APP_VERSION_CODE = 8
+val APP_VERSION_NAME = "CK Studio.0.0.8"
 
 android {
     // 4.7 换包名：com.agentpad.newapp -> com.agentpad.workspace

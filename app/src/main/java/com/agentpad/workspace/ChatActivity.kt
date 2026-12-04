@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.lightColorScheme
@@ -420,6 +421,14 @@ class ChatActivity : ComponentActivity(), com.agentpad.workspace.ai.BrowserSlotP
     /** Compose composer state (single source of truth for the visible input bar). */
     private val composeInput = mutableStateOf("")
     private val composerClearFocus = mutableStateOf(0)
+    /**
+     * 输入框实测高度（px）。
+     *
+     * 悬浮布局下输入框盖在列表之上，列表必须知道自己该留多少底部空间，
+     * 否则最后一条会被完全遮住。这里用真实测量值而不是估一个常量 ——
+     * 输入框会随附件行、多行文本、键盘弹出而变高。
+     */
+    private val composerHeightPx = mutableStateOf(0f)
 
     private fun releaseInputFocus() {
         composerClearFocus.value++
@@ -526,6 +535,13 @@ class ChatActivity : ComponentActivity(), com.agentpad.workspace.ai.BrowserSlotP
                         modifier = Modifier.fillMaxSize(),
                         streaming = composeStreaming.value,
                         openLocatorSignal = composeOpenLocator.value,
+                        // 悬浮输入框：底部留白 = 输入框高度 - 22dp。
+                        // 减掉这 22dp 会让最后一条消息延伸到输入框下方，
+                        // 配合 composer 自己的渐变遮罩，滚到底时能"轻微看到"文字经过。
+                        // 完全不减则内容永远被输入框挡住一截；减太多则文字压到输入区后面看不清。
+                        contentBottomPadding = with(androidx.compose.ui.platform.LocalDensity.current) {
+                            (composerHeightPx.value.toDp() - 22.dp).coerceAtLeast(0.dp)
+                        },
                         hasOlderHistory = composeHasOlder.value,
                         isLoadingOlder = composeLoadingOlder.value,
                         onLoadOlder = { loadOlderPage() },
@@ -596,6 +612,11 @@ class ChatActivity : ComponentActivity(), com.agentpad.workspace.ai.BrowserSlotP
         // Composer is Compose-owned now; the legacy EditText stays as the text
         // buffer that send()/attachments already rely on.
         binding.composeComposer.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        // 实测输入框高度：悬浮后列表要靠它算底部留白。
+        binding.composeComposer.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
+            val h = (bottom - top).toFloat()
+            if (h > 0f && h != composerHeightPx.value) composerHeightPx.value = h
+        }
         binding.composeComposer.setContent {
             com.agentpad.workspace.ui.AgentTheme {
                 AgentComposer(
@@ -621,6 +642,9 @@ class ChatActivity : ComponentActivity(), com.agentpad.workspace.ai.BrowserSlotP
                     onPickModel = { showModelPicker() },
                     onPickReasoning = { showReasoningPicker() },
                     onOpenLocator = { composeOpenLocator.value++ },
+                    // 悬浮态：把输入框从屏幕底边再抬起来一点，
+                    // 下方露出更多聊天内容（配合列表留白减 22dp）。
+                    bottomGap = 14.dp,
                 )
             }
         }

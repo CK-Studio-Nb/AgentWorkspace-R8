@@ -371,7 +371,11 @@ fun SidebarHost(
     // 面板位移：p=0 → 完全在屏幕右侧之外；p=1 → 贴右边缘。
     // p 恒在 0..1 之间（临界阻尼不过冲），所以这里只需单向 clamp。
     val offsetFraction = (1f - p).coerceIn(0f, 1f)
-    val panelScale = 0.88f + 0.12f * p
+    // 低端机：去掉 scale 变化，只保留位移。
+    // graphicsLayer 的 scale 会让整块 290dp 面板每帧重新栅格化，
+    // 叠在全屏 scrim 的 alpha 动画上，正是「点开侧栏/弹窗卡一下」的来源之一。
+    val lowEnd = remember { PerfPolicy.isLowEnd(androidx.compose.ui.platform.LocalContext.current) }
+    val panelScale = if (lowEnd) 1f else 0.88f + 0.12f * p
     val panelAlpha = p.coerceIn(0f, 1f)
 
     /**

@@ -71,6 +71,10 @@ fun ChatBackgroundLayer(
     config: ChatBackgroundStore.Config,
     modifier: Modifier = Modifier,
 ) {
+    // 低端机降级：视频/动画背景是「永不停止」的渲染源，弹窗打开时也不会暂停，
+    // 会和弹窗首帧抢同一帧预算，表现就是点击后卡一下。这里一次性判定，下面按需降级。
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val lowEnd = remember { PerfPolicy.isLowEnd(ctx) }
     Box(modifier.fillMaxSize()) {
         when (config.type) {
             ChatBackgroundStore.TYPE_COLOR -> {
@@ -92,15 +96,34 @@ fun ChatBackgroundLayer(
             ChatBackgroundStore.TYPE_ANIMATED -> {
                 // 底衬：动画本身多半是暗色，垫一层主题纸面避免透出黑
                 Box(Modifier.fillMaxSize().background(AColors.Paper))
-                AnimatedBackgroundView(config.animatedId, config.speed, Modifier.fillMaxSize())
+                // 低端机不启动持续动画（它会一直重绘），只保留纸面底衬
+                if (!lowEnd) {
+                    AnimatedBackgroundView(config.animatedId, config.speed, Modifier.fillMaxSize())
+                }
             }
             ChatBackgroundStore.TYPE_VIDEO -> {
                 Box(Modifier.fillMaxSize().background(AColors.Paper))
-                VideoBackground(
-                    path = config.videoPath,
-                    volume = config.videoVolume,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                if (lowEnd) {
+                    // 降级为「静态首帧」：抽一帧就释放解码器，
+                    // 弹窗/滚动/键盘弹出都不再有解码线程参与合成。
+                    val frame = remember(config.videoPath) {
+                        PerfPolicy.firstFrame(config.videoPath)
+                    }
+                    if (frame != null) {
+                        Image(
+                            bitmap = frame,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                } else {
+                    VideoBackground(
+                        path = config.videoPath,
+                        volume = config.videoVolume,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
             else -> {
                 // default：不画任何东西，透出 chat_root 的主题色
