@@ -103,14 +103,26 @@ object SkillAutoRouter {
         if (all.isEmpty()) return ""
         val enabled = all.filter { runCatching { manager.isEnabled(it.name) }.getOrDefault(false) }
         if (enabled.isEmpty()) return ""
+
+        val userSkills = enabled.filter { !it.builtin }
+        val builtinSkills = enabled.filter { it.builtin }
+
         return buildString {
             appendLine("<skill_catalog>")
             appendLine("These skills are installed and ENABLED on this device. Treat them as standing instructions you may apply at any time.")
             appendLine("A wake word is NOT required to use a skill: when the user's request falls inside a skill's description, follow that skill directly.")
-            appendLine("`user` = imported or created by the user on this device; `builtin` = shipped with the app.")
-            for (skill in enabled) {
-                val source = if (skill.builtin) "builtin" else "user"
-                appendLine("- ${skill.name} [$source] ${skill.description.take(MAX_CATALOG_DESC)}")
+            if (userSkills.isNotEmpty()) {
+                appendLine("Skills installed by the user (highest priority):")
+                for (skill in userSkills) {
+                    appendLine("- ${skill.name} [user] ${skill.description.take(MAX_CATALOG_DESC)}")
+                }
+            }
+            // 内置技能只列名字。以前每条都带 220 字描述，63 个内置技能就是 ~14KB，
+            // 把 system 撑得很大 —— 部分网关会截断 system 尾部，正好把技能正文截掉。
+            // 名字足够让模型知道"有这个技能"，需要时用 use_skill 取正文。
+            if (builtinSkills.isNotEmpty()) {
+                appendLine("Built-in skills (call use_skill with the name to load one):")
+                appendLine("- " + builtinSkills.joinToString(", ") { it.name })
             }
             append("</skill_catalog>")
         }
@@ -169,13 +181,16 @@ object SkillAutoRouter {
         // 用户技能总是「无条件」在场，内置技能才是「匹配命中」。
         val hasUnconditional = userSkills.isNotEmpty()
 
-        return buildString {
+        val block = buildString {
             appendLine("<auto_skill_router>")
+            appendLine("### 最高优先级：本机技能规范")
+            appendLine("下面这些技能由用户安装在本机上，App 已经把它们挂到本次请求上 —— 它们不是可选项。")
+            appendLine("如果本次请求落在某个技能的 description 范围内：**立即按该技能的步骤执行**，从这条回复就开始，不要询问、不要确认、不要先解释。")
+            appendLine("若明确不适用，静默忽略它，正常回答，不要提及这个区块的存在。")
             if (hasUnconditional) {
-                appendLine("The user installed the skill(s) below on this device, and the app attaches them to EVERY turn automatically — no wake word, no tool call, no activation step.")
-                appendLine("If the current request falls inside a skill's description, follow that skill starting from this very reply. If it clearly does not apply, ignore it silently and answer normally.")
+                appendLine("These skills are attached to EVERY turn automatically — no wake word, no tool call, no activation step.")
             } else {
-                appendLine("The app matched the user's message against the skills installed on this device. The skill(s) below are relevant to THIS turn — treat them as already loaded and follow them now.")
+                appendLine("These skills were matched against the current message and are treated as already loaded for this turn.")
             }
             appendLine("Never ask the user for a wake word, and never call `use_skill` again for a skill listed here.")
             for (skill in selected) {
@@ -199,6 +214,16 @@ object SkillAutoRouter {
             }
             append("</auto_skill_router>")
         }
+        // 可观测：注入内容用 logcat 能直接看到，便于判断「没注入」还是「注入了模型不理」。
+        //   adb logcat -s SkillAutoRouter
+        runCatching {
+            android.util.Log.d(
+                "SkillAutoRouter",
+                "inject=" + selected.joinToString(",") { it.name } +
+                    " unconditional=$hasUnconditional chars=${block.length}",
+            )
+        }
+        return block
     }
 
     private fun score(skill: SkillMetadata, inputTokens: Set<String>, lowerInput: String): Int {

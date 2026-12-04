@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -105,6 +106,7 @@ class SkillsActivity : ComponentActivity() {
         var activationTarget by remember { mutableStateOf<SkillMetadata?>(null) }
         // 自动匹配总开关：默认开。关掉后只能靠唤醒词或模型主动 use_skill。
         var autoRoute by remember { mutableStateOf(SkillAutoRouter.isEnabled(this@SkillsActivity)) }
+        var showDiag by remember { mutableStateOf(false) }
 
         val filtered = if (query.isBlank()) skills else skills.filter {
             it.name.contains(query, true) || it.description.contains(query, true)
@@ -137,6 +139,7 @@ class SkillsActivity : ComponentActivity() {
                     )
                 }
                 EntryChip("从 GitHub 导入", Icons.Outlined.Description) { showGithub = true }
+                EntryChip("自检", Icons.Outlined.WarningAmber) { showDiag = true }
             }
 
             Spacer(Modifier.height(12.dp))
@@ -278,6 +281,26 @@ class SkillsActivity : ComponentActivity() {
             )
         }
 
+        if (showDiag) {
+            val probe = query.ifBlank { "帮我把这个apk脱个壳" }
+            val report = remember(tick, probe) { buildSkillDiagnostics(this@SkillsActivity, probe) }
+            AlertDialog(
+                onDismissRequest = { showDiag = false },
+                title = { Text("技能自检", fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+                text = {
+                    Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
+                        Text(
+                            report,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = AColors.InkSoft,
+                        )
+                    }
+                },
+                confirmButton = { TextButton({ showDiag = false }) { Text("关闭") } },
+            )
+        }
+
         if (showAdd) {
             AddSkillDialog(
                 onDismiss = { showAdd = false },
@@ -344,6 +367,71 @@ class SkillsActivity : ComponentActivity() {
             )
         }
     }
+}
+
+/**
+ * 技能自检报告：把「解析 → 启用 → 正文 → 注入」四段链路的数据摊开，
+ * 用于判断「技能不生效」到底断在哪一步，而不是靠猜。
+ */
+private fun buildSkillDiagnostics(c: android.content.Context, probe: String): String {
+    val sb = StringBuilder()
+    runCatching {
+        val mgr = com.agentpad.workspace.data.skills.SkillManager.of(c)
+        val all = mgr.listSkills()
+        val enabled = all.filter { mgr.isEnabled(it.name) }
+        val user = enabled.filter { !it.builtin }
+        val builtin = enabled.filter { it.builtin }
+
+        sb.appendLine("【1】解析")
+        sb.appendLine("  技能目录总数 = ${all.size}")
+        sb.appendLine("  已启用 = ${enabled.size}  (内置 ${builtin.size} / 用户 ${user.size})")
+        sb.appendLine("  自动匹配开关 = ${SkillAutoRouter.isEnabled(c)}")
+        sb.appendLine()
+
+        sb.appendLine("【2】用户技能明细")
+        if (user.isEmpty()) {
+            sb.appendLine("  (无)")
+            sb.appendLine("  → 你导入的技能没出现在这里：没被识别成 user 技能，或没启用")
+        } else {
+            user.forEach { s ->
+                val raw = runCatching { s.skillFile.readText() }.getOrNull()
+                val body = raw?.let {
+                    runCatching {
+                        com.agentpad.workspace.data.skills.SkillFrontmatterParser.extractBody(it)
+                    }.getOrNull()
+                }
+                sb.appendLine("  · ${s.name}")
+                sb.appendLine("    目录 = ${s.skillDir.name}")
+                sb.appendLine("    SKILL.md = ${if (raw != null) "${raw.length} 字符" else "读取失败"}")
+                sb.appendLine(
+                    "    正文 = ${body?.length ?: -1} 字符" +
+                        if (body.isNullOrBlank()) "  ⚠ 解析为空，绝不生效" else ""
+                )
+            }
+        }
+        sb.appendLine()
+
+        sb.appendLine("【3】注入探测")
+        sb.appendLine("  探测输入：$probe")
+        val catalog = SkillAutoRouter.catalogPrompt(c)
+        val auto = SkillAutoRouter.autoPrompt(c, probe)
+        sb.appendLine("  catalog = ${catalog.toByteArray().size} 字节")
+        sb.appendLine("  auto = ${auto.toByteArray().size} 字节")
+        val names = Regex("<auto_skill name=\"([^\"]+)\"").findAll(auto)
+            .map { it.groupValues[1] }.toList()
+        sb.appendLine("  将注入 = ${if (names.isEmpty()) "无 ← 断点在这里" else names.joinToString(", ")}")
+        sb.appendLine()
+
+        sb.appendLine("【4】判定")
+        sb.appendLine(
+            when {
+                user.isEmpty() -> "断在「解析/启用」：没有用户技能，先确认导入是否成功"
+                names.isEmpty() -> "断在「注入」：技能在但没生成注入块（先看正文是不是 0）"
+                else -> "链路通：聊天时会把这些技能正文拼到你的消息前面；若模型仍不遵循，是模型层不买账"
+            }
+        )
+    }.onFailure { sb.appendLine("自检异常：${it.message}") }
+    return sb.toString()
 }
 
 /** 入口 chip。 */

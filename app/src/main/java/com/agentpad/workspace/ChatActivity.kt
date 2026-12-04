@@ -3542,16 +3542,18 @@ private fun streamedToolLineStats(name: String, rawArguments: String): Pair<Int,
             com.agentpad.workspace.data.skills.SkillAutoRouter
                 .autoPrompt(this@ChatActivity, lastUser, skip)
         }.getOrDefault("").let { if (it.isBlank()) "" else "\n\n$it" }
-        // 顺序：自定义提示词 → 身份卡 → 记忆 → **技能目录** → 口令激活 → 自动路由。
-        // 技能压在人格/文风之上（SKILL.md 明确要求覆盖默认人格），口令优先于自动匹配。
+        // 拼接顺序：自定义提示词 → 身份卡 → 记忆 → **技能目录** → 口令激活。
         //
-        // <skill_catalog> 是第二版新增的常驻清单：以前技能清单只塞在 use_skill 的
-        // 工具描述里，模型经常整段忽略；现在正文里再列一遍，模型每轮都看得见。
+        // ⚠ autoCue（技能正文）刻意**不拼进 system**：
+        //   system 已经很长（工作区指南 + 工具纪律 + 技能目录 + 身份卡 + 记忆 + 口令激活），
+        //   部分网关会截断 system 尾部，而技能正文越靠后越容易被截掉；
+        //   即使不截断，模型对「离当前输入最近的指令」注意力最高。
+        //   所以 autoCue 改为拼到「最后一条用户消息」前面，见 history.forEachIndexed 的 else 分支。
         val skillCatalog = runCatching {
             com.agentpad.workspace.data.skills.SkillAutoRouter
                 .catalogPrompt(this@ChatActivity)
         }.getOrDefault("").let { if (it.isBlank()) "" else "\n\n$it" }
-        val sysFinal = sysAll + skillCatalog + activationCue + autoCue
+        val sysFinal = sysAll + skillCatalog + activationCue
         // Project mode (APK session): append the project-specific discipline —
         // this session is dedicated to APK/toolchain build work.
         if (session.mode == "apk") {
@@ -3629,6 +3631,17 @@ private fun streamedToolLineStats(name: String, rawArguments: String): Pair<Int,
                         savedAttachment != null && savedAttachment.length < 200_000 -> runCatching { JSONObject().put("role", m.role).put("content", JSONArray(savedAttachment)) }.getOrElse { JSONObject().put("role", m.role).put("content", "[附件消息已保存，请查看会话工作区附件]" ) }
                         savedAttachment != null -> JSONObject().put("role", m.role).put("content", "[附件消息已保存，请查看会话工作区附件]")
                         else -> JSONObject().put("role", m.role).put("content", m.content.take(20_000))
+                    }
+                    // 技能正文（autoCue）作为「最后一条用户消息」的前缀注入：
+                    //   · 位置离当前输入最近 → 模型注意力最高；
+                    //   · 不受 system 长度截断影响；
+                    //   · 不引入额外 system 消息，role 交替保持合法，兼容所有网关。
+                    // 只对纯文本 content 生效；附件消息的 content 是 JSONArray，不拼（避免破坏多模态结构）。
+                    if (m.role == "user" && historyIndex == lastUserIndex && autoCue.isNotBlank()) {
+                        val plain = msg.opt("content")
+                        if (plain is String && plain.isNotBlank()) {
+                            msg.put("content", autoCue.trim() + "\n\n" + plain)
+                        }
                     }
                     // 只有 assistant 消息才带 reasoning_content；user/system/tool 带上会被网关
                     // 判为非法字段。思考模式开启时即使 thinking 为空也补空串占位。
