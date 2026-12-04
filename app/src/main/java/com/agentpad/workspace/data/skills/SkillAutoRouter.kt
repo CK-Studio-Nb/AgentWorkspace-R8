@@ -3,24 +3,35 @@ package com.agentpad.workspace.data.skills
 import android.content.Context
 
 /**
- * 技能自动路由（意图驱动）。
+ * 技能自动路由（意图驱动）—— 第二版。
  *
- * 要解决的问题：技能只有「整句等于唤醒词」时才会被 App 直接把正文注入系统提示，
- * 否则完全依赖模型自己判断要不要调 `use_skill` —— 模型经常不调，用户看到的就是
- * 「导入了技能但不按它干」。本类在**每一轮请求**里做一次本地匹配：
+ * ## 为什么要重写
  *
- *   用户这句话 → 分词 → 与每个已启用技能的 vocabulary（名 / 描述 / 目录名）比对打分
- *   → 超过阈值的取前 [MAX_SKILLS] 个 → 把 SKILL.md 正文（去 frontmatter）注入系统提示
+ * 第一版只做「命中才注入」，`MIN_SCORE = 3`。实测中文短句最多命中 1~2 个 bigram
+ * （「帮我把这个 apk 脱个壳」→ {apk, 帮我, 我把, 这把, 脱个, 个壳}），
+ * 于是绝大多数轮次 score < 3 → 根本不注入 → 用户看到的就是「技能还是必须激活」。
  *
- * 于是「导入即生效」：不需要唤醒词，也不需要模型主动调工具，App 自己把技能推给模型。
+ * 本版改成三层保证，任何一层成立技能都会进入上下文：
  *
- * 三条硬约束：
- *  1. **纯函数**：只读 prefs / 只读文件，不改任何状态。`conversationJson()` 会被反复调用
- *     （token 估算、自动压缩判定、重生成），有副作用就会像 `SkillActivationStore.resolve()`
- *     那样把用户的激活态吃干净。
- *  2. **有预算**：最多 [MAX_SKILLS] 个技能、每个正文截断 [MAX_BODY_CHARS] 字符，
- *     避免一次对话塞进几十 KB 的 SKILL.md。
- *  3. **不抢口令的活**：调用方传入 [excludeNames]（本会话已经口令激活的技能），
+ *   1. **常驻清单**：[catalogPrompt] 把所有已启用技能的 name + description 写进
+ *      系统提示正文（不再只塞在 `use_skill` 的工具描述里 —— 很多模型对工具描述
+ *      几乎不看）。
+ *   2. **用户技能无条件注入**：用户自己导入的技能**每一轮都在场**（最多 [MAX_USER_INJECT] 个），
+ *      不参与关键词竞争。用户导入它就是想让它在对话里生效，
+ *      「导入了却一句话都不提它」在设计上说不通 —— 这才是「导入即生效」的硬保证。
+ *   3. **内置技能高置信才注入**：内置有 60+ 个，中文 bigram 匹配精度有限 ——
+ *      离线实测会把「这个包帮我看看能不能破解」判给 `l-webrecon`（网页侦察）、
+ *      把「apk 脱壳」漏掉 `apk-reverse`。所以内置技能只有 ≥ [BUILTIN_MIN_SCORE] 分
+ *      才注入正文，其余交给常驻 `<skill_catalog>` + 模型自主 `use_skill`，
+ *      避免拿错误技能（6000 字正文）污染上下文。
+ *
+ * ## 三条硬约束（与第一版一致）
+ *
+ *  1. **纯函数**：只读 prefs / 只读文件，不写任何状态。`conversationJson()` 会被反复
+ *     调用（token 估算、自动压缩判定、重生成），有副作用就会像
+ *     `SkillActivationStore.resolve()` 那样把用户的激活态吃干净。
+ *  2. **有预算**：最多 [MAX_SKILLS] 个技能、每个正文截断 [MAX_BODY_CHARS] 字符。
+ *  3. **不抢口令的活**：调用方传 [excludeNames]（本会话已由唤醒词激活的技能），
  *     避免同一个技能被注入两遍。
  */
 object SkillAutoRouter {
@@ -28,23 +39,35 @@ object SkillAutoRouter {
     private const val PREF = "skill_config"
     private const val KEY_AUTO = "auto_route"
 
-    /** 一次最多注入几个技能：2 个足够覆盖「主任务 + 配套规范」，再多就是白烧 token。 */
-    private const val MAX_SKILLS = 2
+    /** 一次最多注入几个技能的正文。 */
+    private const val MAX_SKILLS = 3
+
+    /** 用户自己导入的技能：无条件注入，最多几个。 */
+    private const val MAX_USER_INJECT = 2
+
+    /** 内置技能：只有高置信度匹配才注入，最多几个。 */
+    private const val MAX_BUILTIN_INJECT = 1
+
+    /**
+     * 内置技能的打分门槛。
+     *
+     * 6 分意味着「技能名/目录名整体出现在用户句子里」（+8/+6），
+     * 或至少 3 个 token 交集（3×2）。离线实测（63 个内置技能）表明：
+     * 低于这个线的命中基本都是噪音（「看看」「帮我」这类 bigram 造成的误匹配）。
+     */
+    private const val BUILTIN_MIN_SCORE = 6
 
     /** 单个技能正文的注入上限。SKILL.md 常见 3~8KB，超过就截断并注明。 */
     private const val MAX_BODY_CHARS = 6000
 
-    /** 输入分词上限，防止用户粘一篇长文进来做 O(n·m) 匹配。 */
+    /** 输入分词上限，防止用户粘一篇长文做 O(n·m)。 */
     private const val MAX_INPUT_TOKENS = 240
 
-    /** 打分阈值。中文 bigram 一条 1 分，技能名整体命中直接 +8，3 分起步已能压掉噪音。 */
-    private const val MIN_SCORE = 3
-
-    /** 太短的输入（「好」「嗯」「继续」）不参与路由。 */
-    private const val MIN_INPUT_LENGTH = 4
+    /** 目录清单里每条描述的展示上限。 */
+    private const val MAX_CATALOG_DESC = 220
 
     /**
-     * 中文停用 bigram：这些词在任何技能的 description 里都出现，命中它们不代表相关。
+     * 中文停用 bigram：这些词在任何技能 description 里都出现，命中它们不代表相关。
      * 不过滤的话「技能」「可以」「支持」会把所有技能都拉进候选。
      */
     private val STOP_WORDS: Set<String> = hashSetOf(
@@ -54,6 +77,7 @@ object SkillAutoRouter {
         "功能", "内容", "相关", "主要", "用于", "包括", "情况", "部分", "工作", "文件",
         "目录", "命令", "系统", "用户", "默认", "执行", "结果", "输出", "输入", "操作",
         "步骤", "示例", "注意", "要求", "提供", "生成", "处理", "分析", "检查", "确认",
+        "适用", "环境", "以下", "如下", "当其", "时应", "应该", "必须", "能够", "一起",
     )
 
     fun isEnabled(context: Context): Boolean =
@@ -65,11 +89,39 @@ object SkillAutoRouter {
     }
 
     /**
-     * 纯读：给本轮输入匹配技能，返回可直接拼进系统提示的区块。
+     * 常驻技能目录：写进系统提示正文，让模型每轮都能看到有哪些技能可用。
+     *
+     * 纯读（`listSkills` 只扫目录解析 frontmatter，`isEnabled` 只读 prefs）。
+     * 刻意不用 `enabledSkills()`：它内部会写 prefs 补启内置技能，虽然幂等，
+     * 但 `conversationJson()` 每轮被调用多次，没必要反复写。
+     *
+     * @return 空串表示没有任何已启用技能（调用方直接跳过拼接）
+     */
+    fun catalogPrompt(context: Context): String {
+        val manager = SkillManager.of(context)
+        val all = runCatching { manager.listSkills() }.getOrDefault(emptyList())
+        if (all.isEmpty()) return ""
+        val enabled = all.filter { runCatching { manager.isEnabled(it.name) }.getOrDefault(false) }
+        if (enabled.isEmpty()) return ""
+        return buildString {
+            appendLine("<skill_catalog>")
+            appendLine("These skills are installed and ENABLED on this device. Treat them as standing instructions you may apply at any time.")
+            appendLine("A wake word is NOT required to use a skill: when the user's request falls inside a skill's description, follow that skill directly.")
+            appendLine("`user` = imported or created by the user on this device; `builtin` = shipped with the app.")
+            for (skill in enabled) {
+                val source = if (skill.builtin) "builtin" else "user"
+                appendLine("- ${skill.name} [$source] ${skill.description.take(MAX_CATALOG_DESC)}")
+            }
+            append("</skill_catalog>")
+        }
+    }
+
+    /**
+     * 本轮输入 → 该注入哪些技能的正文。纯读，可安全地在 `conversationJson()` 里反复调用。
      *
      * @param input        用户这一轮的原始输入
      * @param excludeNames 本会话已由唤醒词激活的技能名（避免重复注入）
-     * @return 空串表示本轮没有命中（调用方直接跳过拼接）
+     * @return 空串表示没有可注入的技能（调用方跳过拼接）
      */
     fun autoPrompt(
         context: Context,
@@ -77,53 +129,68 @@ object SkillAutoRouter {
         excludeNames: Set<String> = emptySet(),
     ): String {
         if (!isEnabled(context)) return ""
-        val text = input.trim()
-        if (text.length < MIN_INPUT_LENGTH) return ""
 
         val manager = SkillManager.of(context)
-        val skills = runCatching { manager.enabledSkills() }.getOrDefault(emptyList())
+        val skills = runCatching { manager.enabledSkills() }
+            .getOrDefault(emptyList())
+            .filter { it.name !in excludeNames }
         if (skills.isEmpty()) return ""
 
-        val inputTokens = tokens(text).take(MAX_INPUT_TOKENS)
-        if (inputTokens.isEmpty()) return ""
+        val text = input.trim()
+        val inputTokens = tokens(text)
         val lowerInput = text.lowercase()
 
-        // skill / 得分 / 命中理由
-        val hits = ArrayList<Pair<SkillMetadata, Int>>()
-        for (skill in skills) {
-            if (skill.name in excludeNames) continue
-            val vocab = tokens("${skill.name} ${skill.description} ${skill.skillDir.name}")
-            var score = 0
-            for (token in inputTokens) {
-                if (vocab.contains(token)) score++
-            }
-            val nameLower = skill.name.lowercase()
-            if (nameLower.length >= 3 && lowerInput.contains(nameLower)) score += 8
-            val dirLower = skill.skillDir.name.lowercase()
-            if (dirLower.length >= 3 && dirLower != nameLower && lowerInput.contains(dirLower)) score += 6
-            if (score >= MIN_SCORE) hits.add(skill to score)
-        }
-        if (hits.isEmpty()) return ""
+        // 打分：token 交集每个 +2；技能名/目录名整体出现在句子里额外加权。
+        val scored = skills.map { skill -> skill to score(skill, inputTokens, lowerInput) }
 
-        val top = hits.sortedByDescending { it.second }.take(MAX_SKILLS)
+        // ⚠ 离线实测（63 个内置技能）证明中文 bigram 匹配精度不足以单独决策：
+        //   「这个包帮我看看能不能破解」会把 l-webrecon（网页侦察）顶到第一；
+        //   「帮我把这个apk脱个壳」里真正的 apk-reverse 连 top3 都进不去。
+        //   命中错技能并注入 6000 字正文，比不注入更毁上下文。
+        // 因此把两件事彻底分开：
+        //   ① **用户自己导入的技能 → 无条件注入**（不参与打分）。用户导入它就是要它生效，
+        //      数量通常 1~2 个，代价可控，这才是「导入即生效」的硬保证。
+        //   ② **内置技能 → 只有高置信度才注入**（技能名/目录名整体命中，或 3 个以上 token
+        //      交集）。其余交给常驻 <skill_catalog> + 模型自主 use_skill。
+        val userSkills = scored.filter { !it.first.builtin }
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .take(MAX_USER_INJECT)
+
+        val builtinConfident = scored
+            .filter { it.first.builtin && it.second >= BUILTIN_MIN_SCORE }
+            .sortedByDescending { it.second }
+            .take(MAX_BUILTIN_INJECT)
+            .map { it.first }
+
+        val selected = (userSkills + builtinConfident).distinctBy { it.name }.take(MAX_SKILLS)
+        if (selected.isEmpty()) return ""
+
+        // 用户技能总是「无条件」在场，内置技能才是「匹配命中」。
+        val hasUnconditional = userSkills.isNotEmpty()
 
         return buildString {
             appendLine("<auto_skill_router>")
-            appendLine("The app matched the user's message against the skills installed on this device.")
-            appendLine("The skill(s) below are relevant to THIS turn. Treat them as already loaded and follow them now:")
-            appendLine("do NOT ask the user for a wake word, and do NOT call `use_skill` again for them.")
-            for ((skill, score) in top) {
+            if (hasUnconditional) {
+                appendLine("The user installed the skill(s) below on this device, and the app attaches them to EVERY turn automatically — no wake word, no tool call, no activation step.")
+                appendLine("If the current request falls inside a skill's description, follow that skill starting from this very reply. If it clearly does not apply, ignore it silently and answer normally.")
+            } else {
+                appendLine("The app matched the user's message against the skills installed on this device. The skill(s) below are relevant to THIS turn — treat them as already loaded and follow them now.")
+            }
+            appendLine("Never ask the user for a wake word, and never call `use_skill` again for a skill listed here.")
+            for (skill in selected) {
                 val raw = runCatching { skill.skillFile.readText() }.getOrNull() ?: continue
                 val body = runCatching {
                     SkillFrontmatterParser.extractBody(raw)
                 }.getOrDefault("").trim()
                 if (body.isEmpty()) continue
                 val clipped = if (body.length > MAX_BODY_CHARS) {
-                    body.take(MAX_BODY_CHARS) + "\n...(truncated by the app; call use_skill for the rest)"
+                    body.take(MAX_BODY_CHARS) + "\n...(truncated by the app; call use_skill with this name for the rest)"
                 } else {
                     body
                 }
-                appendLine("<auto_skill name=\"${skill.name}\" match=\"$score\">")
+                val why = if (skill.builtin) "matched" else "user-installed"
+                appendLine("<auto_skill name=\"${skill.name}\" source=\"${if (skill.builtin) "builtin" else "user"}\" why=\"$why\">")
                 appendLine("<description>${skill.description}</description>")
                 appendLine("<body>")
                 appendLine(clipped)
@@ -134,32 +201,45 @@ object SkillAutoRouter {
         }
     }
 
+    private fun score(skill: SkillMetadata, inputTokens: Set<String>, lowerInput: String): Int {
+        var s = 0
+        if (inputTokens.isNotEmpty()) {
+            val vocab = tokens("${skill.name} ${skill.description} ${skill.skillDir.name}")
+            for (token in inputTokens) {
+                if (vocab.contains(token)) s += 2
+            }
+        }
+        val nameLower = skill.name.lowercase()
+        if (nameLower.length >= 3 && lowerInput.contains(nameLower)) s += 8
+        val dirLower = skill.skillDir.name.lowercase()
+        if (dirLower.length >= 3 && dirLower != nameLower && lowerInput.contains(dirLower)) s += 6
+        return s
+    }
+
     /**
      * 分词：英文/数字按词，中文按 bigram（双字滑窗）。
      *
-     * 中文没有空格，按单字匹配噪音太大（「的」「了」），按 bigram 又便宜又够准：
-     * 「脱壳」→ 脱壳；「加固」→ 加固；「破解这个APK」→ 破解/解这/这个(停用)/个A/APK。
+     * 中文没有空格，单字匹配噪音太大（「的」「了」），bigram 又便宜又够准：
+     * 「脱壳」→ 脱壳，「加固」→ 加固，「破解这个APK」→ 破解/解这/APK。
      */
     private fun tokens(text: String): Set<String> {
         if (text.isEmpty()) return emptySet()
         val out = HashSet<String>()
-        // 英文、数字、下划线、以及常见技术符号（c++、c#、.so、a_b）
         Regex("[A-Za-z0-9_+#.]{2,}").findAll(text).forEach {
             val v = it.value.lowercase().trim('.')
             if (v.length >= 2) out.add(v)
         }
-        // 中文 bigram
         Regex("[\\u4e00-\\u9fa5]+").findAll(text).forEach { m ->
-            val s = m.value
-            if (s.length == 1) {
-                if (s !in STOP_WORDS) out.add(s)
+            val seg = m.value
+            if (seg.length == 1) {
+                if (seg !in STOP_WORDS) out.add(seg)
             } else {
-                for (i in 0 until s.length - 1) {
-                    val bg = s.substring(i, i + 2)
+                for (i in 0 until seg.length - 1) {
+                    val bg = seg.substring(i, i + 2)
                     if (bg !in STOP_WORDS) out.add(bg)
                 }
             }
         }
-        return out
+        return if (out.size > MAX_INPUT_TOKENS) out.take(MAX_INPUT_TOKENS).toSet() else out
     }
 }

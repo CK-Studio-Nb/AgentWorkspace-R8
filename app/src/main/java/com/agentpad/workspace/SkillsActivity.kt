@@ -212,6 +212,7 @@ class SkillsActivity : ComponentActivity() {
                         SkillCard(
                             s = s,
                             enabled = SkillStore.isEnabled(this@SkillsActivity, s.name),
+                            autoLoad = autoRoute,
                             onOpen = { detail = s },
                             onDelete = { deleteTarget = s },
                             onToggle = { v ->
@@ -233,6 +234,7 @@ class SkillsActivity : ComponentActivity() {
                         SkillCard(
                             s = s,
                             enabled = SkillStore.isEnabled(this@SkillsActivity, s.name),
+                            autoLoad = autoRoute,
                             onOpen = { detail = s },
                             onDelete = { deleteTarget = s },
                             onToggle = { v ->
@@ -363,6 +365,7 @@ private fun EntryChip(label: String, icon: ImageVector, onClick: () -> Unit) {
 private fun SkillCard(
     s: SkillMetadata,
     enabled: Boolean,
+    autoLoad: Boolean,
     onOpen: () -> Unit,
     onDelete: () -> Unit,
     onToggle: (Boolean) -> Unit,
@@ -383,6 +386,18 @@ private fun SkillCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(s.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
                         color = AColors.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // 用户自己导入/自建的技能：每一轮都会自动进上下文，无需唤醒词。
+                    // 标出来是给用户一个「它确实在生效」的可见证据。
+                    if (autoLoad && !s.builtin && enabled) {
+                        Box(
+                            Modifier.padding(start = 6.dp).clip(RoundedCornerShape(6.dp))
+                                .background(AColors.Accent.copy(alpha = .15f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        ) {
+                            Text("自动加载", fontSize = 9.sp, color = AColors.Accent,
+                                fontWeight = FontWeight.Medium)
+                        }
+                    }
                 }
                 Text(s.description, fontSize = 12.sp, color = AColors.InkSoft,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,

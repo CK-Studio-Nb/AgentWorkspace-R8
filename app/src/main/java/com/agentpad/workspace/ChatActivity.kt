@@ -3542,9 +3542,16 @@ private fun streamedToolLineStats(name: String, rawArguments: String): Pair<Int,
             com.agentpad.workspace.data.skills.SkillAutoRouter
                 .autoPrompt(this@ChatActivity, lastUser, skip)
         }.getOrDefault("").let { if (it.isBlank()) "" else "\n\n$it" }
-        // 顺序：自定义提示词 → 身份卡 → 记忆 → 口令激活 → 自动路由。
+        // 顺序：自定义提示词 → 身份卡 → 记忆 → **技能目录** → 口令激活 → 自动路由。
         // 技能压在人格/文风之上（SKILL.md 明确要求覆盖默认人格），口令优先于自动匹配。
-        val sysFinal = sysAll + activationCue + autoCue
+        //
+        // <skill_catalog> 是第二版新增的常驻清单：以前技能清单只塞在 use_skill 的
+        // 工具描述里，模型经常整段忽略；现在正文里再列一遍，模型每轮都看得见。
+        val skillCatalog = runCatching {
+            com.agentpad.workspace.data.skills.SkillAutoRouter
+                .catalogPrompt(this@ChatActivity)
+        }.getOrDefault("").let { if (it.isBlank()) "" else "\n\n$it" }
+        val sysFinal = sysAll + skillCatalog + activationCue + autoCue
         // Project mode (APK session): append the project-specific discipline —
         // this session is dedicated to APK/toolchain build work.
         if (session.mode == "apk") {
@@ -4015,6 +4022,15 @@ private fun streamedToolLineStats(name: String, rawArguments: String): Pair<Int,
         if (::session.isInitialized) {
             if (ChatStore.loadSession(this, session.id) == null) { finish(); return }
             getSharedPreferences("navigation_prefs", MODE_PRIVATE).edit().putString("last_session_id", session.id).apply()
+        }
+        // 从「设置 → 技能」返回时技能可能刚被导入 / 启停 / 删除：
+        // 重新注册一次，让 <skill_catalog> 和 use_skill 的工具描述立刻反映最新状态。
+        // 不刷新的话，聊天页停留期间新导入的技能模型永远看不到 —— 这正是
+        // 「导入了还是要靠口令激活」的一个来源。
+        if (::toolRegistry.isInitialized) {
+            // 放后台线程：loadSkills 要扫技能目录并逐个解析 SKILL.md frontmatter，
+            // 内置技能 20+ 时在主线程做会掉帧。
+            Thread { runCatching { toolRegistry.loadSkills() } }.start()
         }
         val legacy = com.agentpad.workspace.ui.ThemeStore.legacyUi.value
         if (legacy != previousLegacyUi) {
