@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -111,11 +112,13 @@ fun SessionDrawerContent(currentId: String, onOpen: (ChatStore.Session) -> Unit,
             }
         }, footer = {
             HorizontalDivider(color = AColors.LineSoft)
-            // 四个入口改成等宽胶囊按钮：有底色、有圆角、按下缩放，
-            // 不再是四个飘在白底上的图标（之前 press 了也没反馈，看着就是"散装"）。
+            // 四个入口：轻量图标按钮。
+            // 上一版给了常驻底色 + 大内边距，视觉重量比列表本身还重、整条底栏偏高。
+            // 现在默认无底色（与背景融合），只在按下的瞬间浮出 AccentSoft，
+            // 图标 16dp / 文字 9.5sp / 圆角 12dp（= ADimens.ChipRadius），整条收窄约 1/3。
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 DrawerFooterAction(Icons.Outlined.FolderOpen, "文件") { utility("WORKSPACE") }
@@ -373,27 +376,36 @@ private fun RowScope.DrawerFooterAction(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.94f else 1f,
-        animationSpec = spring(dampingRatio = 1f, stiffness = 320f),
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = 1f, stiffness = 420f),
         label = "footerScale",
     )
     Column(
         Modifier
             .weight(1f)
             .scale(scale)
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (pressed) AColors.AccentSoft else AColors.SurfaceAlt)
+            // 12dp = ADimens.ChipRadius，和全局 chip 圆角对齐，不再自造 14dp
+            .clip(RoundedCornerShape(ADimens.ChipRadius))
+            // 默认完全透明：四个轻图标沉在底栏里，不抢列表的视觉重心；
+            // 只有按下的一瞬间浮出 AccentSoft，形成"点得到"的反馈。
+            .background(if (pressed) AColors.AccentSoft else Color.Transparent)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .padding(vertical = 9.dp),
+            .padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Icon(icon, title, tint = AColors.Accent, modifier = Modifier.size(19.dp))
+        Icon(
+            icon,
+            contentDescription = title,
+            tint = if (pressed) AColors.AccentDeep else AColors.InkSoft,
+            modifier = Modifier.size(16.dp),
+        )
         Text(
             title,
-            color = AColors.InkSoft,
-            fontSize = 10.5.sp,
+            color = if (pressed) AColors.Accent else AColors.Muted,
+            fontSize = 9.5.sp,
             fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(top = 5.dp),
+            lineHeight = 11.sp,
+            modifier = Modifier.padding(top = 2.dp),
         )
     }
 }
