@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material3.AlertDialog
@@ -172,22 +173,53 @@ class CharactersActivity : ComponentActivity() {
                 item {
                     AgentCard(padding = 14.dp, onClick = { showPersona = true }) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconBox(Icons.Outlined.PersonOutline, AColors.Teal)
-                            Column(Modifier.weight(1f).padding(start = 13.dp)) {
-                                Text(
-                                    "我的人设", fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold, color = AColors.Ink,
-                                )
-                                Text(
-                                    if (persona.name.isBlank() && persona.description.isBlank())
-                                        "设置 AI 如何称呼你，以及它该了解你的哪些事"
-                                    else
-                                        "当前：${persona.name.ifBlank { "未命名" }} · 点击修改",
-                                    fontSize = 12.sp, color = AColors.Muted,
-                                    modifier = Modifier.padding(top = 4.dp), lineHeight = 16.sp,
-                                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            // 与身份卡列表同一视觉语言：圆形底 + 图标，
+                            // 原来那个 42dp 方块 IconBox 放在一堆圆形头像下面很突兀。
+                            Box(
+                                Modifier.size(42.dp).clip(CircleShape)
+                                    .background(AColors.Teal.copy(alpha = .14f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Outlined.PersonOutline,
+                                    contentDescription = null,
+                                    tint = AColors.Teal,
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
+                            Column(Modifier.weight(1f).padding(start = 13.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "我的人设", fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold, color = AColors.Ink,
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    // 状态一眼可见：不再靠"当前：未命名 · 点击修改"这种长句暗示
+                                    val hasPersona =
+                                        persona.name.isNotBlank() || persona.description.isNotBlank()
+                                    if (hasPersona) {
+                                        Tag("已设置", AColors.Success, AColors.SuccessSoft)
+                                    } else {
+                                        Tag("未设置", AColors.Faint, AColors.SurfaceAlt)
+                                    }
+                                }
+                                Text(
+                                    if (persona.name.isBlank() && persona.description.isBlank())
+                                        "设定 AI 怎么称呼你、该了解你什么"
+                                    else
+                                        "称呼：${persona.name.ifBlank { "未填写" }}",
+                                    fontSize = 12.sp, color = AColors.Muted,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            // 箭头：明确"这一行可点"，与设置项的心智一致
+                            Icon(
+                                Icons.Outlined.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = AColors.Faint,
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
                     }
                 }
@@ -284,6 +316,41 @@ class CharactersActivity : ComponentActivity() {
             subtitle = "AI 如何称呼你，以及它该了解你的哪些事",
             onBack = onBack,
         ) {
+            // 预览卡：让「我的人设」先像一个角色，再是一张表单。
+            // 之前进页面直接是两个输入框，视觉上跟普通设置项没有区别。
+            AgentCard(padding = 14.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(42.dp).clip(CircleShape)
+                            .background(AColors.Teal.copy(alpha = .14f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            name.trim().take(1).ifBlank { "我" },
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AColors.Teal,
+                        )
+                    }
+                    Column(Modifier.weight(1f).padding(start = 13.dp)) {
+                        Text(
+                            name.trim().ifBlank { "还没设定称呼" },
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (name.trim().isBlank()) AColors.Muted else AColors.Ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "AI 会用这个称呼叫你，并在对话里记住下面的设定",
+                            fontSize = 12.sp, color = AColors.Muted,
+                            modifier = Modifier.padding(top = 3.dp), lineHeight = 16.sp,
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(ADimens.GapCard))
             SectionLabel("称呼")
             AgentCard {
                 AgentTextField(
@@ -295,7 +362,9 @@ class CharactersActivity : ComponentActivity() {
             }
 
             Spacer(Modifier.height(14.dp))
-            SectionLabel("身份与设定")
+            SectionLabel("身份与设定") {
+                Text("${desc.trim().length} 字", fontSize = 11.sp, color = AColors.Faint)
+            }
             AgentCard {
                 AgentTextField(
                     value = desc,

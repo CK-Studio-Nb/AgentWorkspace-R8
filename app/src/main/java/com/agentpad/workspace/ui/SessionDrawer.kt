@@ -112,21 +112,27 @@ fun SessionDrawerContent(currentId: String, onOpen: (ChatStore.Session) -> Unit,
             }
         }, footer = {
             HorizontalDivider(color = AColors.LineSoft)
-            // 四个入口：轻量图标按钮。
-            // 上一版给了常驻底色 + 大内边距，视觉重量比列表本身还重、整条底栏偏高。
-            // 现在默认无底色（与背景融合），只在按下的瞬间浮出 AccentSoft，
-            // 图标 16dp / 文字 9.5sp / 圆角 12dp（= ADimens.ChipRadius），整条收窄约 1/3。
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            // 整条做成一个「分段控件」：单个圆角容器 + 四等分 + 按下内嵌高亮。
+            // 上一版是四个各自透明的小按钮，按下才浮色 —— 但四个独立热区并排仍然显得散。
+            // 合成一个容器后视觉重量统一，也更矮（外框只留一层 4dp 内边距）。
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(ADimens.ChipRadius))
+                    .background(AColors.SurfaceAlt),
             ) {
-                DrawerFooterAction(Icons.Outlined.FolderOpen, "文件") { utility("WORKSPACE") }
-                DrawerFooterAction(Icons.Outlined.Forum, "论坛") { utility("FORUM") }
-                DrawerFooterAction(Icons.Outlined.GridView, "相册") {
-                    onClose(); context.startActivity(Intent(context, ImageGalleryActivity::class.java))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    DrawerFooterAction(Icons.Outlined.FolderOpen, "文件") { utility("WORKSPACE") }
+                    DrawerFooterAction(Icons.Outlined.Forum, "论坛") { utility("FORUM") }
+                    DrawerFooterAction(Icons.Outlined.GridView, "相册") {
+                        onClose(); context.startActivity(Intent(context, ImageGalleryActivity::class.java))
+                    }
+                    DrawerFooterAction(Icons.Outlined.Settings, "设置") { utility("SETTINGS") }
                 }
-                DrawerFooterAction(Icons.Outlined.Settings, "设置") { utility("SETTINGS") }
             }
         })
     target?.let { item ->
@@ -376,36 +382,36 @@ private fun RowScope.DrawerFooterAction(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.96f else 1f,
-        animationSpec = spring(dampingRatio = 1f, stiffness = 420f),
+        targetValue = if (pressed) 0.97f else 1f,
+        animationSpec = spring(dampingRatio = 1f, stiffness = 500f),
         label = "footerScale",
     )
     Column(
         Modifier
             .weight(1f)
-            .scale(scale)
-            // 12dp = ADimens.ChipRadius，和全局 chip 圆角对齐，不再自造 14dp
-            .clip(RoundedCornerShape(ADimens.ChipRadius))
-            // 默认完全透明：四个轻图标沉在底栏里，不抢列表的视觉重心；
-            // 只有按下的一瞬间浮出 AccentSoft，形成"点得到"的反馈。
-            .background(if (pressed) AColors.AccentSoft else Color.Transparent)
+            // 2dp 外边距：按下高亮块与容器边缘留一点呼吸，不会贴死
+            .padding(horizontal = 2.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(9.dp))
+            // 容器已经是 SurfaceAlt，按下用 Surface 反相「内嵌」出来，比再叠一层色更干净
+            .background(if (pressed) AColors.Surface else Color.Transparent)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .padding(vertical = 6.dp),
+            .padding(vertical = 4.dp)
+            .scale(scale),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(
             icon,
             contentDescription = title,
-            tint = if (pressed) AColors.AccentDeep else AColors.InkSoft,
-            modifier = Modifier.size(16.dp),
+            tint = if (pressed) AColors.Accent else AColors.InkSoft,
+            modifier = Modifier.size(15.dp),
         )
         Text(
             title,
             color = if (pressed) AColors.Accent else AColors.Muted,
-            fontSize = 9.5.sp,
+            fontSize = 9.sp,
             fontWeight = FontWeight.Medium,
-            lineHeight = 11.sp,
-            modifier = Modifier.padding(top = 2.dp),
+            lineHeight = 10.sp,
+            modifier = Modifier.padding(top = 1.dp),
         )
     }
 }
